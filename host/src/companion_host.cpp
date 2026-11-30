@@ -56,7 +56,7 @@ constexpr int send_flags = 0; // SO_NOSIGPIPE on the socket instead
 constexpr int trunc_flag = 0;
 #endif
 
-void no_sigpipe(int fd) {
+[[maybe_unused]] void no_sigpipe(int fd) {
 #ifdef SO_NOSIGPIPE
     int on = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
