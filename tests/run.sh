@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+# The SDK's tests through sample-preview: Screen Example as CLAP and VST2, and a companion screen on Plain Test in each
+# of the fixture's ways (tests/companion_fixture.cpp). Prints "run ok". Usage: sh tests/run.sh BUILD_DIR
+set -u
+B=${1:-build}
+failed=0
+out=$B/test-out
+rm -rf "$out"
+mkdir -p "$out"
+
+check() { # NAME EXPECTED_EXIT TEXT_THAT_MUST_APPEAR... -- COMMAND...
+    name=$1; want=$2; shift 2
+    needles=""
+    while [ "$1" != "--" ]; do needles="$needles
+$1"; shift; done
+    shift
+    "$@" > "$out/$name.txt" 2>&1
+    got=$?
+    if [ "$got" != "$want" ]; then echo "FAILED $name: exit $got, not $want"; cat "$out/$name.txt"; failed=1; return; fi
+    printf '%s\n' "$needles" | while IFS= read -r n; do
+        [ -z "$n" ] && continue
+        grep -qF -- "$n" "$out/$name.txt" || { echo "FAILED $name: no \"$n\""; cat "$out/$name.txt"; exit 1; }
+    done || failed=1
+}
+
+# Screen Example draws its page and strip, in both formats, and names Drive, Tone, Mix for K1-K3.
+check clap 0 "screen=own" "controls=0,1,2" "written=6" -- "$B/sample-preview" "$B/screen-example.clap" "$out/clap" wheel:10 plus push k1:64 strip
+check vst2 0 "screen=own" "controls=0,1,2" "written=3" -- "$B/sample-preview" "$B/screen-example.so" "$out/vst2" wheel:5 k2:100
+for f in 0 4; do [ -s "$out/clap/$f.png" ] || { echo "FAILED clap: no $f.png"; failed=1; }; done
+
+# A plug-in that answers every vendor call, without saying it has a screen, has none.
+PLAIN_ANSWERS_ALL=1 check junk 1 "screen=none" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/junk"
+
+# A companion screen on Plain Test: its parameters by index and name.
+pkg=$out/package
+mkdir -p "$pkg"
+cp "$B/companion-fixture.so" "$pkg/screen.so"
+{
+    printf '{"name": "Test Panel", "sdk": 1, "library": "screen.so", "plugin": {"vst2": "SPpt"}, "params": ['
+    i=0
+    while [ $i -lt 16 ]; do
+        [ $i -gt 0 ] && printf ', '
+        printf '{"index": %d, "name": "Param %d"}' $i $((i + 1))
+        i=$((i + 1))
+    done
+    printf ']}\n'
+} > "$pkg/screen.json"
+
+SAMPLE_FIXTURE=ok check companion 0 "screen=companion" "controls=13,14,-1" "written=4" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/ok" --companion "$pkg" wheel:1 push plus
+SAMPLE_FIXTURE=edit check edit 0 "edit=1:0.2500" "param=1:0.2500" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/edit" --companion "$pkg" wheel:1 push
+for mode in crash exit hang flood garbage badedit; do
+    SAMPLE_FIXTURE=$mode check "$mode" 2 "stopped=" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/$mode" --companion "$pkg" wheel:1 push plus
+done
+SAMPLE_FIXTURE=abi check abi 2 "stopped=it does not run on this host" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/abi" --companion "$pkg"
+
+# A package for another plug-in, or one whose parameter moved, is not used.
+sed 's/"Param 3"/"Param X"/' "$pkg/screen.json" > "$out/moved.json"
+mkdir -p "$out/moved" && cp "$out/moved.json" "$out/moved/screen.json" && cp "$pkg/screen.so" "$out/moved/"
+check moved 1 'error=parameter 2 is "Param 3", not "Param X"' -- "$B/sample-preview" "$B/plain-vst2.so" "$out/moved-out" --companion "$out/moved"
+
+# The helper on its own binary, as a host that does not start itself again uses it.
+[ -x "$B/sample-companion-helper" ] || { echo "FAILED: no sample-companion-helper"; failed=1; }
+
+if [ $failed -ne 0 ]; then echo "run failed"; exit 1; fi
+echo "run ok"
