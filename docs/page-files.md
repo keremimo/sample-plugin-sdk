@@ -114,7 +114,7 @@ and release of one prefix; a cutoff with a resonance).
 
 A page file may carry a `skin`: the maker's own art for its pages, drawn by
 the host from images and data; nothing in the plug-in runs. A skinned page
-takes everything under **B1**–**B3** (320 × 218 pixels). The host keeps
+takes everything under **B1**–**B3**. The host keeps
 **B1**–**B3**, its menus, notices and questions. Each control is drawn once,
 by the skin: on the controls **K1**–**K3** turn the host adds only a small
 mark where the pot sits until it reaches the value. A page with no skin page
@@ -144,9 +144,16 @@ SIL Open Font License).
 
 - `pages`: a skin page for each page of the file it draws, by the page's
   name. Coordinates are pixels from the area's top left.
-- `background`: a PNG, 320 × 218.
+- `size`: `[width, height]`, the area a skin page (or the strip) was drawn
+  for; without it 320 × 218 for a page and 320 × 144 for a strip, Melodee's.
+  Each host has its own top row and chain, so its areas can be other sizes: a
+  host draws a skin page only on an area of exactly its size
+  (`sample_host::skin_page_fits()`) and shows its own page otherwise. A file
+  can hold a skin for each size it supports only as separate page files, one
+  per host.
+- `background`: a PNG the area's size.
 - `strip`: an effect's skin in a track's FX chain, everything under the
-  chain's row of slots, 320 × 144 (no **K1**–**K3** cards under it).
+  chain's row of slots (no **K1**–**K3** cards under it).
 - `font`: a TTF or OTF for labels and values; without one, the host's.
 - Paths are relative to the page file's folder and stay inside it. Images
   are PNG; a skin's images come to 4 MB at most once decoded (RGBA), or

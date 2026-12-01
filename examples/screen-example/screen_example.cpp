@@ -8,7 +8,8 @@
 // one (named .so). Three parameters, Drive, Tone and Mix: the sound is driven into a soft clip, then a low-pass, then
 // mixed with the dry sound. In any other host it is an ordinary effect with no editor.
 //
-// Its screen, the page under B1-B3 (320 x 218) or the strip under a chain's slots (320 x 144):
+// Its screen, the page under B1-B3 or the strip under a chain's slots, at the size the host gives (Melodee's: 320 x 218
+// and 320 x 144); everything is placed from the frame's width and height:
 //   - its name, the clip's curve, the levels in and out, and its three knobs;
 //   - each knob drawn once, with a small triangle where the pot sits while the pot has not reached the value;
 //   - K1 Drive, K2 Tone, K3 Mix;
@@ -213,16 +214,22 @@ bool draw(Effect& e, const sample_screen_frame_t* frame) {
     value_text(e.focus, e.value(e.focus), shown, sizeof(shown));
     for (char* c = shown; *c; ++c) *c = char(*c >= 'a' && *c <= 'z' ? *c - 32 : *c);
     g.print(g.w - 10 - text_width(shown), 8, shown, colour);
+    // The knobs' row sits on the area's bottom; the curve and meters take what is left above it, and are left out when
+    // too little is (a short strip: meters only, or none).
     const bool strip = frame->area == SAMPLE_SCREEN_STRIP;
+    const float r = strip ? 14 : 18, ky = float(g.h) - (strip ? 48 : 58);
+    const int room = int(ky - r) - 10 - 32; // from under the title row to 10 px above the knobs' rings
     if (strip) {
-        meters(g, 10, 32, 300, level_in / 100.0f, level_out / 100.0f, colour);
-    } else {
-        curve(g, 10, 32, 140, 100, e.value(0), colour);
-        meters(g, 166, 50, 144, level_in / 100.0f, level_out / 100.0f, colour);
+        if (room >= 30) meters(g, 10, 32, g.w - 20, level_in / 100.0f, level_out / 100.0f, colour);
+    } else if (room >= 60) {
+        const int meters_x = g.w - 154;
+        curve(g, 10, 32, meters_x - 26, room, e.value(0), colour);
+        meters(g, meters_x, 50, 144, level_in / 100.0f, level_out / 100.0f, colour);
     }
-    const float ky = strip ? 96 : 160, r = strip ? 14 : 18;
+    const float gap = std::min(102.0f, float(g.w) / 3.0f);
     for (int k = 0; k < 3; ++k)
-        knob(g, 58.0f + 102.0f * k, ky, r, e.value(k), colour, k == e.focus, frame->pots[k], frame->pots_live[k] != 0, knob_labels[k]);
+        knob(g, float(g.w) / 2.0f + gap * float(k - 1), ky, r, e.value(k), colour, k == e.focus, frame->pots[k], frame->pots_live[k] != 0,
+             knob_labels[k]);
 
     for (int n = 0; n < param_count; ++n) e.drawn_values[n] = e.value(n);
     for (int k = 0; k < 3; ++k) { e.drawn_pots[k] = frame->pots[k]; e.drawn_live[k] = frame->pots_live[k]; }

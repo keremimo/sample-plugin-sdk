@@ -27,8 +27,9 @@
  * read is stopped, and the host's own pages come back. The plug-in's sound and saved state are the plug-in's: a project
  * never needs a companion to open.
  *
- * The page, the strip, the frame and the inputs are sample_screen.h's: 320 x 218 pixels under B1-B3 (a strip of
- * 320 x 144 for an effect in a chain), 0x00RRGGBB, `redraw_all`, pots and pickup marks drawn by the screen itself.
+ * The page, the strip, the frame and the inputs are sample_screen.h's: the area under B1-B3 (a strip for an effect in
+ * a chain) at the size the host gives in each frame, 0x00RRGGBB, `redraw_all`, pots and pickup marks drawn by the
+ * screen itself.
  *
  * Threads: every call comes from one thread, never two at once. The host's functions return at once and may only be
  * called from inside create(), draw(), input() and controls(). Each draw should take under 2 ms.

@@ -15,9 +15,9 @@
 namespace sample_host::companion {
 
 constexpr uint32_t magic = 0x53504350; // 'SPCP'
-constexpr uint32_t layout_version = 1;
+constexpr uint32_t layout_version = 2; // 2: the picture at the host's size, up to 320 x 240
 constexpr unsigned max_params = 512;   // companion_params_most (companion_package.h)
-constexpr unsigned width = SAMPLE_SCREEN_WIDTH, height = SAMPLE_SCREEN_PAGE_HEIGHT;
+constexpr unsigned width = SAMPLE_SCREEN_MAX_WIDTH, height = SAMPLE_SCREEN_MAX_HEIGHT; // the block's picture; rows of `width`
 constexpr int helper_socket_fd = 3, helper_block_fd = 4; // where the helper finds them
 
 // The shared block. The host writes `params`, `program` and `param_count` only while no request is out; the helper
@@ -54,7 +54,7 @@ struct Message {
     float value = 0;
     uint32_t handles[3] {SAMPLE_SCREEN_NO_CONTROL, SAMPLE_SCREEN_NO_CONTROL, SAMPLE_SCREEN_NO_CONTROL};
     // Draw: the frame, as sample_screen_frame_t has it.
-    uint32_t area = 0, rows = 0, redraw_all = 0, colour = 0;
+    uint32_t area = 0, rows = 0, columns = 0, redraw_all = 0, colour = 0;
     uint64_t time_ms = 0;
     uint8_t playing = 0, shift = 0, pots_live[3] {}, reserved = 0;
     int16_t pots[3] {-1, -1, -1};

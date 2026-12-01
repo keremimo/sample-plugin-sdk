@@ -166,6 +166,7 @@ bool CompanionSession::draw(const sample_screen_frame_t& frame, bool& changed) {
     const bool asked = send(Op::Draw, Op::Drawn, [&](Message& m) {
         m.area = frame.area;
         m.rows = frame.height;
+        m.columns = frame.width;
         m.redraw_all = all ? 1u : 0u;
         m.colour = frame.colour;
         m.time_ms = frame.time_ms;

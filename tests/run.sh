@@ -30,6 +30,25 @@ check clap 0 "screen=own" "controls=0,1,2" "written=6" -- "$B/sample-preview" "$
 check vst2 0 "screen=own" "controls=0,1,2" "written=3" -- "$B/sample-preview" "$B/screen-example.so" "$out/vst2" wheel:5 k2:100
 for f in 0 4; do [ -s "$out/clap/$f.png" ] || { echo "FAILED clap: no $f.png"; failed=1; }; done
 
+# The host's size: Screen Example lays out at each size within sample_screen.h's limits; sizes outside them are refused.
+dims() { od -An -tu1 -j16 -N8 "$1" | awk 'NF {print $3*256+$4 "x" $7*256+$8}'; }
+size_check() { # NAME FILE EXPECTED_WxH
+    got=$(dims "$2")
+    [ "$got" = "$3" ] || { echo "FAILED $1: $2 is $got, not $3"; failed=1; }
+}
+check size240 0 "written=2" -- "$B/sample-preview" "$B/screen-example.clap" "$out/s240" size:320x240
+size_check size240 "$out/s240/1.png" 320x240
+check size160 0 "written=2" -- "$B/sample-preview" "$B/screen-example.clap" "$out/s160" size:320x160
+size_check size160 "$out/s160/1.png" 320x160
+check narrow 0 "written=2" -- "$B/sample-preview" "$B/screen-example.so" "$out/narrow" size:240x200
+size_check narrow "$out/narrow/1.png" 240x200
+check strip96 0 "written=3" -- "$B/sample-preview" "$B/screen-example.clap" "$out/strip96" strip size:320x96
+size_check strip96 "$out/strip96/2.png" 320x96
+size_check page218 "$out/clap/0.png" 320x218
+size_check strip144 "$out/clap/5.png" 320x144
+check toonarrow 1 "error=size 200x160" -- "$B/sample-preview" "$B/screen-example.clap" "$out/x1" size:200x160
+check tooshort 1 "error=size 320x80" -- "$B/sample-preview" "$B/screen-example.clap" "$out/x2" strip size:320x80
+
 # A plug-in that answers every vendor call, without saying it has a screen, has none.
 PLAIN_ANSWERS_ALL=1 check junk 1 "screen=none" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/junk"
 
@@ -49,6 +68,8 @@ cp "$B/companion-fixture.so" "$pkg/screen.so"
 } > "$pkg/screen.json"
 
 SAMPLE_FIXTURE=ok check companion 0 "screen=companion" "controls=13,14,-1" "written=4" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/ok" --companion "$pkg" wheel:1 push plus
+SAMPLE_FIXTURE=ok check companionsize 0 "screen=companion" "written=2" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/csize" --companion "$pkg" size:320x240
+size_check companionsize "$out/csize/1.png" 320x240
 SAMPLE_FIXTURE=edit check edit 0 "edit=1:0.2500" "param=1:0.2500" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/edit" --companion "$pkg" wheel:1 push
 for mode in crash exit hang flood garbage badedit; do
     SAMPLE_FIXTURE=$mode check "$mode" 2 "stopped=" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/$mode" --companion "$pkg" wheel:1 push plus

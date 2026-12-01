@@ -56,7 +56,16 @@ struct SkinControlSpec {
 struct SkinPageSpec {
     std::string background;         // a PNG the area's size
     std::vector<SkinControlSpec> controls;
+    int width = 0, height = 0;      // the area it was drawn for ("size"); 0: 320 x 218 for a page, 320 x 144 for a strip
 };
+constexpr int skin_page_width = 320, skin_page_height = 218, skin_strip_width = 320, skin_strip_height = 144;
+// Whether a skin page (or the strip, `strip`) fits an area of `width` x `height`: drawn for exactly that size. A host
+// whose area is another size shows its own page instead.
+inline bool skin_page_fits(const SkinPageSpec& page, bool strip, int width, int height) {
+    const int w = page.width ? page.width : strip ? skin_strip_width : skin_page_width;
+    const int h = page.height ? page.height : strip ? skin_strip_height : skin_page_height;
+    return w == width && h == height;
+}
 struct SkinSpec {
     bool present = false;
     std::string font;               // a TTF or OTF for its labels and values ("" the host's)
@@ -170,6 +179,13 @@ inline bool skin_control(Reader& r, std::vector<SkinControlSpec>& out) {
 inline bool skin_page(Reader& r, SkinPageSpec& page) {
     return r.object([&](const std::string& key) {
         if (key == "background" && r.peek('"')) return r.string(&page.background);
+        if (key == "size" && r.peek('[')) { // [width, height]
+            long v[2] {0, 0};
+            int n = 0;
+            bool read = array(r, [&] { long x = 0; if (!r.number(&x)) return r.skip(); if (n < 2) v[n] = x; ++n; return true; });
+            if (read && n == 2 && v[0] > 0 && v[0] <= 320 && v[1] > 0 && v[1] <= 240) { page.width = int(v[0]); page.height = int(v[1]); }
+            return read;
+        }
         if (key == "controls") return array(r, [&] { return r.peek('{') ? skin_control(r, page.controls) : r.skip(); });
         return r.skip();
     });

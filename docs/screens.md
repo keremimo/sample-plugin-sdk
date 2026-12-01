@@ -20,10 +20,19 @@ takes screens needs no change for a new plug-in.
 
 ## Where it shows
 
-| Area | Size | Where |
-|------|------|-------|
-| The page | 320 × 218 | everything under the soft keys **B1**–**B3** |
-| The strip | 320 × 144 | an effect in a track, bus or master chain, under the chain's slots |
+| Area | Where | Size the host may give | Melodee's |
+|------|-------|------------------------|-----------|
+| The page | everything under the soft keys **B1**–**B3** | 240–320 × 160–240 | 320 × 218 |
+| The strip | an effect in a track, bus or master chain, under the chain's slots | 240–320 × 96–240 | 320 × 144 |
+
+Each host has its own top row and chain, so the host says the area's size in
+every frame (`width`, `height`). Lay out from those two and nothing else: put
+what matters most where it still fits at the smallest size, and use the room
+a larger area gives. The limits are `SAMPLE_SCREEN_MIN_WIDTH`,
+`SAMPLE_SCREEN_MAX_WIDTH`, `SAMPLE_SCREEN_MIN_PAGE_HEIGHT`,
+`SAMPLE_SCREEN_MIN_STRIP_HEIGHT` and `SAMPLE_SCREEN_MAX_HEIGHT`. A size can
+change between draws (another page, another host setting); the frame then has
+`redraw_all` set.
 
 The host keeps **B1**–**B3**, its menus, notices and questions, drawn over the
 page. It draws nothing over the plug-in's own controls. Which of the host's
@@ -59,7 +68,7 @@ The host offers two calls back, `sample_screen_host_t`:
 | Field | What |
 |-------|------|
 | `pixels`, `stride` | 32-bit pixels, 0x00RRGGBB, row after row; they hold the plug-in's last picture |
-| `width`, `height` | 320 × 218 (the page) or 320 × 144 (the strip) |
+| `width`, `height` | the area's size, the host's, within the limits above |
 | `area` | `SAMPLE_SCREEN_PAGE` or `SAMPLE_SCREEN_STRIP` |
 | `redraw_all` | 1: the pixels are not its last picture; draw every one |
 | `colour` | the track's colour |
@@ -161,14 +170,22 @@ build/sample-preview build/screen-example.clap out wheel:10 plus push k1:64 stri
 Steps: `wheel:N`, `push`, `minus`, `plus`, `mute`, `erase`, `shift` (held
 until `shift` again), `k1:V`, `k2:V`, `k3:V` (a pot to V, 0-127, driving its
 parameter from then), `param:I:V` (parameter I to V/1000), `program:N`,
-`play`, `stop`, `strip`, `page`, `wait:MS`. A CLAP library's first plug-in
-(name it `.clap`), or a VST2 library.
+`play`, `stop`, `page` and `strip` (the area, at Melodee's sizes),
+`size:WxH` (the area's size; one outside the limits is refused), `wait:MS`. A
+CLAP library's first plug-in (name it `.clap`), or a VST2 library. Try a
+plug-in at the smallest sizes too:
+
+```sh
+build/sample-preview build/screen-example.clap out size:320x160 strip size:320x96
+```
 
 ## The example
 
 [examples/screen-example](../examples/screen-example/): Screen Example, a
 drive effect (Drive, Tone, Mix). It draws its name, the clip's curve, the
-levels in and out and its three knobs, on its page and its strip; **−** /
+levels in and out and its three knobs, on its page and its strip, laid out
+from the frame's size (the knobs on the bottom row, the curve and levels in
+what is left, left out when too little is); **−** /
 **+** pick a knob, the wheel turns it, push sets it back to its default. One
 C++ file, one library with both entry points: name it `.clap` or `.so`.
 

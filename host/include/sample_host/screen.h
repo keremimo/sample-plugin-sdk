@@ -52,6 +52,13 @@ inline Vst2ScreenCall vst2_host_vendor(int32_t index) {
     return Vst2ScreenCall::None;
 }
 
+// Whether a host may give `area` (SAMPLE_SCREEN_PAGE or _STRIP) at `width` x `height`: sample_screen.h's limits.
+inline bool screen_size_ok(uint32_t area, uint32_t width, uint32_t height) {
+    const uint32_t least = area == SAMPLE_SCREEN_STRIP ? SAMPLE_SCREEN_MIN_STRIP_HEIGHT : SAMPLE_SCREEN_MIN_PAGE_HEIGHT;
+    return (area == SAMPLE_SCREEN_PAGE || area == SAMPLE_SCREEN_STRIP) && width >= SAMPLE_SCREEN_MIN_WIDTH
+        && width <= SAMPLE_SCREEN_MAX_WIDTH && height >= least && height <= SAMPLE_SCREEN_MAX_HEIGHT;
+}
+
 // The pots as a frame gives them: where each sits (0..127, -1 not known) and whether it drives its value yet.
 inline void frame_pots(sample_screen_frame_t& frame, const int pots[3], const bool live[3]) {
     for (unsigned k = 0; k < 3; ++k) {

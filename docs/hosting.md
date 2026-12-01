@@ -52,10 +52,12 @@ code, and calls the library at the points below.
   never the audio thread, and never while another non-audio call into the
   plug-in runs. A try-lock on the lock that guards those calls, and a retry a
   tick later, keeps the screen thread from waiting.
-- Keep one pixel buffer per area (320 × 218 page, 320 × 144 strip) for each
-  plug-in: the plug-in draws only what changed. Set `redraw_all` when the
-  buffer does not hold its last picture (first draw, another plug-in drew
-  there, the area changed).
+- Give each area the size your layout leaves for it, within sample_screen.h's
+  limits (`sample_host::screen_size_ok()`), and say it in every frame's
+  `width` and `height`. Keep one pixel buffer per area for each plug-in: the
+  plug-in draws only what changed. Set `redraw_all` when the buffer does not
+  hold its last picture (first draw, another plug-in drew there, the area or
+  its size changed).
 - Draw when the plug-in asked (`redraw`), after an input, and when something
   in the frame changed (`playing`, `shift`, pots).
 - After each draw and input, ask `controls()` and bind **K1**–**K3** to the

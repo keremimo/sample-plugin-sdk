@@ -8,7 +8,8 @@
 //   sample-preview PLUGIN OUT_DIR [--companion PACKAGE] [STEP...]
 //
 // Steps: wheel:N, push, minus, plus, mute, erase, shift (held until shift again), k1:V, k2:V, k3:V (a pot to V, 0-127,
-// driving its parameter from then), param:I:V (parameter I to V/1000 from outside), program:N, play, stop, strip, page,
+// driving its parameter from then), param:I:V (parameter I to V/1000 from outside), program:N, play, stop, page and
+// strip (the area, at Melodee's 320 x 218 and 320 x 144), size:WxH (the area's size, within sample_screen.h's limits),
 // wait:MS. Lines on stdout say what happened: screen=, controls=, keys=, edit=, program=, stopped=, written=.
 #include "png.h"
 #include <sample_host/companion_host.h>
@@ -365,12 +366,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::vector<uint32_t> pixels(size_t(SAMPLE_SCREEN_WIDTH) * SAMPLE_SCREEN_PAGE_HEIGHT, 0);
+    constexpr uint32_t page_height = 218, strip_height = 144; // Melodee's, the sizes before any size: step
+    std::vector<uint32_t> pixels(size_t(SAMPLE_SCREEN_MAX_WIDTH) * SAMPLE_SCREEN_MAX_HEIGHT, 0);
     sample_screen_frame_t frame {};
     frame.pixels = pixels.data();
-    frame.width = SAMPLE_SCREEN_WIDTH;
-    frame.height = SAMPLE_SCREEN_PAGE_HEIGHT;
-    frame.stride = SAMPLE_SCREEN_WIDTH;
+    frame.width = SAMPLE_SCREEN_MAX_WIDTH;
+    frame.height = page_height;
+    frame.stride = SAMPLE_SCREEN_MAX_WIDTH;
     frame.area = SAMPLE_SCREEN_PAGE;
     frame.redraw_all = 1;
     frame.colour = 0x3fa9f5;
@@ -437,7 +439,17 @@ int main(int argc, char** argv) {
         else if (word == "play" || word == "stop") frame.playing = word == "play" ? 1 : 0;
         else if (word == "strip" || word == "page") {
             frame.area = word == "strip" ? SAMPLE_SCREEN_STRIP : SAMPLE_SCREEN_PAGE;
-            frame.height = word == "strip" ? SAMPLE_SCREEN_STRIP_HEIGHT : SAMPLE_SCREEN_PAGE_HEIGHT;
+            frame.width = SAMPLE_SCREEN_MAX_WIDTH;
+            frame.height = word == "strip" ? strip_height : page_height;
+            frame.redraw_all = 1;
+        } else if (word == "size" && colon != std::string::npos) {
+            unsigned w = 0, h = 0;
+            if (std::sscanf(step.c_str() + colon + 1, "%ux%u", &w, &h) != 2 || !sample_host::screen_size_ok(frame.area, w, h)) {
+                std::printf("error=size %s is outside sample_screen.h's limits for this area\n", step.c_str() + colon + 1);
+                return 1;
+            }
+            frame.width = w;
+            frame.height = h;
             frame.redraw_all = 1;
         } else if (word.size() == 2 && word[0] == 'k' && word[1] >= '1' && word[1] <= '3') {
             const unsigned k = unsigned(word[1] - '1');

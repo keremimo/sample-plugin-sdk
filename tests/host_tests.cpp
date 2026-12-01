@@ -125,6 +125,13 @@ void page_files() {
     CHECK(sk.strip.background == "art/strip.png" && sk.strip.controls.size() == 1 && sk.strip.controls[0].kind == SkinKind::Meter
           && sk.strip.controls[0].of == "out" && sk.strip.controls[0].frames == 32);
     CHECK(!file.skin.present); // NAM's file above has none
+    // A skin page drawn for another area: shown only on an area of its size.
+    CHECK(skin_page_fits(ctl, false, 320, 218) && !skin_page_fits(ctl, false, 320, 240) && skin_page_fits(sk.strip, true, 320, 144));
+    PageFile sized;
+    CHECK(read_page_file(R"({"sample-pages": 1, "plugin": {"name": "X"}, "pages": [{"name": "A"}],
+        "skin": {"pages": {"A": {"size": [320, 240], "background": "a.png"}}, "strip": {"size": [300, 96]}}})", sized, why));
+    CHECK(sized.skin.pages.size() == 1 && skin_page_fits(sized.skin.pages[0].second, false, 320, 240)
+          && !skin_page_fits(sized.skin.pages[0].second, false, 320, 218) && skin_page_fits(sized.skin.strip, true, 300, 96));
 
     // Files written for Melodee read the same.
     CHECK(read_page_file(R"({"melodee-pages": 1, "plugin": {"name": "X"}, "pages": [{"name": "A"}]})", bad, why) && bad.name == "X");

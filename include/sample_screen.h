@@ -7,10 +7,12 @@
  * Plain C, fixed-width types, no CLAP or VST2 headers needed. A plug-in that offers a screen loads in any other host as
  * before (the stock MPC app, a desktop DAW): the calls below are never made there.
  *
- * The page is 320 x 218 pixels, everything under the soft keys (B1-B3). In a track's FX chain an effect gets a strip,
- * 320 x 144, under the chain's slots. The host keeps B1-B3, its menus, notices and questions, drawn over the page. It
- * draws nothing over the plug-in's controls: each control is drawn once, by the plug-in, with its own pickup mark where
- * a pot has not reached its value yet (`pots`, `pots_live`).
+ * The page is everything under the host's soft keys (B1-B3); in a track's FX chain an effect gets a strip under the
+ * chain's slots. Each host has its own top row and chain, so the host says the area's size in every frame (`width`,
+ * `height`), within the limits below; a plug-in lays out from those and nothing else. Melodee's page is 320 x 218 and
+ * its strip 320 x 144. The host keeps B1-B3, its menus, notices and questions, drawn over the page. It draws nothing
+ * over the plug-in's controls: each control is drawn once, by the plug-in, with its own pickup mark where a pot has
+ * not reached its value yet (`pots`, `pots_live`).
  *
  * The panel shows 16-bit colour (RGB565): gradients look smoother dithered. Hosts send changed rectangles to the
  * panel, so a needle or a light costs little; a picture that changes all over tops out near 18 frames a second.
@@ -53,10 +55,13 @@ extern "C" {
 #define SAMPLE_SCREEN_VST2_KEYS 0x5350534B /* 'SPSK' */
 #define SAMPLE_SCREEN_VST2_KEYS_CANDO "sampleScreenKeys"
 
+/* The area's size, as a host may give it (the MPC Sample's panel is 320 x 240). */
 enum {
-    SAMPLE_SCREEN_WIDTH = 320,
-    SAMPLE_SCREEN_PAGE_HEIGHT = 218,
-    SAMPLE_SCREEN_STRIP_HEIGHT = 144,
+    SAMPLE_SCREEN_MAX_WIDTH = 320,
+    SAMPLE_SCREEN_MAX_HEIGHT = 240,
+    SAMPLE_SCREEN_MIN_WIDTH = 240,
+    SAMPLE_SCREEN_MIN_PAGE_HEIGHT = 160,
+    SAMPLE_SCREEN_MIN_STRIP_HEIGHT = 96,
 };
 
 /* sample_screen_frame_t.area */
@@ -88,11 +93,11 @@ enum {
 #define SAMPLE_SCREEN_NO_CONTROL 0xFFFFFFFFu
 
 /* What the plug-in draws into. The pixels hold the picture it drew last time, so it may draw only what changed,
- * unless `redraw_all` says to draw all of it. */
+ * unless `redraw_all` says to draw all of it (it does when the size or area changed). */
 typedef struct sample_screen_frame {
     uint32_t* pixels;     /* 0x00RRGGBB, `height` rows of `stride` pixels; the top byte is not used */
-    uint32_t width;       /* SAMPLE_SCREEN_WIDTH */
-    uint32_t height;      /* SAMPLE_SCREEN_PAGE_HEIGHT or SAMPLE_SCREEN_STRIP_HEIGHT */
+    uint32_t width;       /* SAMPLE_SCREEN_MIN_WIDTH .. SAMPLE_SCREEN_MAX_WIDTH, the host's */
+    uint32_t height;      /* a page: SAMPLE_SCREEN_MIN_PAGE_HEIGHT .. _MAX_HEIGHT; a strip: _MIN_STRIP_HEIGHT .. _MAX_HEIGHT */
     uint32_t stride;
     uint32_t area;        /* SAMPLE_SCREEN_PAGE or SAMPLE_SCREEN_STRIP */
     uint32_t redraw_all;  /* 1: the pixels are not this plug-in's last picture: draw every one */

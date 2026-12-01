@@ -498,8 +498,9 @@ int companion_helper_main(const char* const* other_entries) {
             if (!screen || m.session != helper_session) break;
             sample_screen_frame_t f {};
             f.pixels = helper_block->pixels;
-            f.width = companion::width;
-            f.height = m.rows == SAMPLE_SCREEN_STRIP_HEIGHT ? SAMPLE_SCREEN_STRIP_HEIGHT : SAMPLE_SCREEN_PAGE_HEIGHT;
+            // The host's size, kept inside the block's picture (rows of companion::width).
+            f.width = std::clamp<uint32_t>(m.columns, 1, companion::width);
+            f.height = std::clamp<uint32_t>(m.rows, 1, companion::height);
             f.stride = companion::width;
             f.area = m.area;
             f.redraw_all = m.redraw_all;
