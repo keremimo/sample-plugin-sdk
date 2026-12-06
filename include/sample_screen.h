@@ -37,6 +37,14 @@
  * while its page needs them (a list of its own with something to switch off or remove): it says which with keys(),
  * and gets them as SAMPLE_SCREEN_MUTE and SAMPLE_SCREEN_ERASE inputs. A host that does not hand them over leaves
  * keys NULL (CLAP) or answers 0 to SAMPLE_SCREEN_VST2_KEYS_CANDO (VST2).
+ *
+ * Pad lights (0.2.0): an instrument can light the 16 pads while its track is the one in view, with pads() (CLAP:
+ * sample_screen_host_2_t, from get_extension(SAMPLE_SCREEN_CLAP_HOST_2); VST2: audioMaster(effect, 35,
+ * SAMPLE_SCREEN_VST2_PADS, 0, colours, 0), once audioMasterCanDo(SAMPLE_SCREEN_VST2_PADS_CANDO) returned 1). The
+ * colours are for the pads of the bank in view (`bank` in each frame): a plug-in with more than 16 pads sends the
+ * bank's 16 again when `bank` changes. The host's own lights win on its own jobs (mute mode, pad effects and the
+ * like) and a pad held or sounding still flares over the plug-in's colour. A host without them returns NULL for
+ * SAMPLE_SCREEN_CLAP_HOST_2 (CLAP) or answers 0 to SAMPLE_SCREEN_VST2_PADS_CANDO (VST2), and sends `bank` 0.
  */
 #ifndef SAMPLE_SCREEN_H
 #define SAMPLE_SCREEN_H
@@ -54,6 +62,9 @@ extern "C" {
 #define SAMPLE_SCREEN_VST2_CANDO "sampleScreen"
 #define SAMPLE_SCREEN_VST2_KEYS 0x5350534B /* 'SPSK' */
 #define SAMPLE_SCREEN_VST2_KEYS_CANDO "sampleScreenKeys"
+#define SAMPLE_SCREEN_CLAP_HOST_2 "sample.screen-host/2" /* sample_screen_host_2_t: redraw(), keys() and pads() */
+#define SAMPLE_SCREEN_VST2_PADS 0x53505350 /* 'SPSP' */
+#define SAMPLE_SCREEN_VST2_PADS_CANDO "sampleScreenPads"
 
 /* The area's size, as a host may give it (the MPC Sample's panel is 320 x 240). */
 enum {
@@ -106,7 +117,7 @@ typedef struct sample_screen_frame {
     uint8_t playing;      /* 1 while the host plays */
     uint8_t shift;        /* 1 while SHIFT is held */
     uint8_t pots_live[3]; /* K1-K3: 1 the pot drives its value now, 0 it has yet to reach it */
-    uint8_t reserved;
+    uint8_t bank;         /* the pad bank in view: 1 = A, 2 = B, ...; 0 the host does not say (before 0.2.0: 0) */
     int16_t pots[3];      /* K1-K3: where each pot sits, 0..127; -1 not known yet */
 } sample_screen_frame_t;
 
@@ -134,6 +145,16 @@ typedef struct sample_screen_host {
      * it when that changes. NULL: this host does not hand them over. */
     void (*keys)(const void* host, uint32_t keys);
 } sample_screen_host_t;
+
+/* Version 2 of the host's table (0.2.0): version 1's calls, in the same places, then pads(). */
+typedef struct sample_screen_host_2 {
+    void (*redraw)(const void* host, uint32_t flags); /* as in sample_screen_host_t */
+    void (*keys)(const void* host, uint32_t keys);    /* as in sample_screen_host_t; NULL: not handed over */
+    /* The 16 pads of the bank in view, pad 1 (bottom left) first: 0x00RRGGBB each, 0 dark, the top byte not used.
+     * NULL: the host's own lights again. The host copies them before it returns. Call it when they change (a pad
+     * that got or lost a sound, one that plays or waits, another bank in view), from any thread. */
+    void (*pads)(const void* host, const uint32_t colours[16]);
+} sample_screen_host_2_t;
 
 #ifdef __cplusplus
 }

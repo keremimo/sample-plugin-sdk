@@ -25,6 +25,9 @@ template <class Plugin> const sample_screen_t* clap_screen(const Plugin* plugin)
 
 // CLAP: whether the host's get_extension(id) is asking for the screen host table (return a sample_screen_host_t).
 inline bool clap_screen_host_id(const char* id) { return id && !std::strcmp(id, SAMPLE_SCREEN_CLAP_HOST); }
+// CLAP: whether it is asking for version 2 of it (return a sample_screen_host_2_t). A host with pad lights may answer
+// both IDs with one sample_screen_host_2_t: version 1's calls are its first two.
+inline bool clap_screen_host_2_id(const char* id) { return id && !std::strcmp(id, SAMPLE_SCREEN_CLAP_HOST_2); }
 
 // VST2: the plug-in's screen; null none. `dispatch(opcode, index, value, ptr)` calls the plug-in's dispatcher. The
 // vendor call is made only after the plug-in said it has a screen, so another plug-in's answer to it is never taken.
@@ -35,20 +38,23 @@ template <class Dispatch> const sample_screen_t* vst2_screen(Dispatch dispatch) 
     return screen_complete(screen) ? screen : nullptr;
 }
 
-// VST2: the host's audioMasterCanDo (37) answer for `text`: 1 for the screen, and for keys when `keys` (the host
-// hands MUTE and ERASE to a page); 0 for anything else, so the host's other answers stay its own.
-inline intptr_t vst2_host_can_do(const char* text, bool keys) {
+// VST2: the host's audioMasterCanDo (37) answer for `text`: 1 for the screen, for keys when `keys` (the host hands
+// MUTE and ERASE to a page) and for pad lights when `pads`; 0 for anything else, so the host's other answers stay its
+// own.
+inline intptr_t vst2_host_can_do(const char* text, bool keys, bool pads = false) {
     if (!text) return 0;
     if (!std::strcmp(text, SAMPLE_SCREEN_VST2_CANDO)) return 1;
     if (keys && !std::strcmp(text, SAMPLE_SCREEN_VST2_KEYS_CANDO)) return 1;
+    if (pads && !std::strcmp(text, SAMPLE_SCREEN_VST2_PADS_CANDO)) return 1;
     return 0;
 }
 
 // VST2: what a plug-in's audioMasterVendorSpecific (35) call is.
-enum class Vst2ScreenCall { None, Redraw, Keys };
+enum class Vst2ScreenCall { None, Redraw, Keys, Pads };
 inline Vst2ScreenCall vst2_host_vendor(int32_t index) {
     if (index == int32_t(SAMPLE_SCREEN_VST2)) return Vst2ScreenCall::Redraw; // value: SAMPLE_SCREEN_RUN or 0
     if (index == int32_t(SAMPLE_SCREEN_VST2_KEYS)) return Vst2ScreenCall::Keys; // value: SAMPLE_SCREEN_KEY_ bits
+    if (index == int32_t(SAMPLE_SCREEN_VST2_PADS)) return Vst2ScreenCall::Pads; // ptr: 16 colours, or null
     return Vst2ScreenCall::None;
 }
 

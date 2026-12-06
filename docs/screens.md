@@ -63,6 +63,14 @@ The host offers two calls back, `sample_screen_host_t`:
   Call it when that changes, from any thread. NULL in a host that does not
   hand them over. See [Printed buttons](#printed-buttons).
 
+Since 0.2.0 a host may offer version 2 of its table, `sample_screen_host_2_t`:
+the same two calls in the same places, then
+
+- `pads(host, colours)`: the 16 pads' colours, pad 1 (bottom left) first,
+  0x00RRGGBB each, 0 for a dark pad; NULL gives the pads back to the host's own
+  lights. The host copies them before it returns. Call it when they change,
+  from any thread. See [Pad lights](#pad-lights).
+
 ### The frame
 
 | Field | What |
@@ -75,6 +83,7 @@ The host offers two calls back, `sample_screen_host_t`:
 | `time_ms` | the host's clock, for animation |
 | `playing`, `shift` | the host plays; **SHIFT** is held |
 | `pots[3]`, `pots_live[3]` | where **K1**–**K3** sit (0-127, -1 not known yet), and whether each drives its value yet |
+| `bank` | the pad bank in view, 1 = A, 2 = B and so on; 0 when the host does not say (hosts before 0.2.0, a track without banks) |
 
 ### Inputs
 
@@ -103,6 +112,21 @@ while such a thing is selected, and 0 when it is not.
 - Only on the plug-in's page. On an effect's strip the chain's own **MUTE**
   and **ERASE** act on the slot.
 
+## Pad lights
+
+An instrument can light the 16 pads while its track is the one in view, for
+example to show which pads hold a sample and which one sounds or waits. Call
+`pads()` with 16 colours, and again whenever one changes.
+
+- The colours are for the bank in view. A plug-in with more than 16 pads reads
+  `bank` in each frame and sends that bank's 16 again when it changes. The
+  host draws a frame when the bank changes.
+- The host's own jobs keep their lights: mute mode, pad effects, a pad picker
+  and the like. A pad held or sounding still flares over the plug-in's colour.
+- `pads(host, NULL)` gives the pads back to the host's lights.
+- The colour is what the pad's LEDs show: 0xFF0000 is full red, 0x200000 a
+  dim one.
+
 ## K1-K3 and pickup
 
 The host binds **K1**–**K3** to the three parameters `controls()` names, as
@@ -119,7 +143,9 @@ example draws a small mark there).
 returns its table, `plugin` being its `clap_plugin_t*`. The host's
 `get_extension(SAMPLE_SCREEN_CLAP_HOST)` (`"sample.screen-host/1"`) returns
 `sample_screen_host_t`, `host` being the `clap_host_t*`; null in a host
-without screens.
+without screens. `get_extension(SAMPLE_SCREEN_CLAP_HOST_2)`
+(`"sample.screen-host/2"`) returns `sample_screen_host_2_t` in a host with pad
+lights, null in one without.
 
 **VST2.** The host first asks `effCanDo("sampleScreen")`; a plug-in with a
 screen answers 1. Only then does it call `effVendorSpecific` (50) with index
@@ -129,7 +155,9 @@ screens by `audioMasterCanDo("sampleScreen")` returning 1, and asks for a
 draw with `audioMasterVendorSpecific` (35), index `SAMPLE_SCREEN_VST2`, value
 the flags. Once `audioMasterCanDo("sampleScreenKeys")` returned 1, it tells
 its keys with `audioMasterVendorSpecific`, index `SAMPLE_SCREEN_VST2_KEYS`
-(`'SPSK'`), value the keys.
+(`'SPSK'`), value the keys. Once `audioMasterCanDo("sampleScreenPads")`
+returned 1, it sets the pads' colours with `audioMasterVendorSpecific`, index
+`SAMPLE_SCREEN_VST2_PADS` (`'SPSP'`), `ptr` the 16 colours or NULL.
 
 A host without screens, the stock MPC app among them, does not answer 1 to
 either `audioMasterCanDo` question and never makes the vendor call: the
@@ -140,8 +168,8 @@ plug-in runs there as an ordinary plug-in.
 `draw()`, `input()` and `controls()` come from a thread of the host's own:
 never the audio thread, and never while another of the plug-in's non-audio
 calls runs (CLAP's main-thread calls; VST2's dispatcher calls other than
-processing). Each should take under 2 ms. `redraw()` and `keys()` may be
-called from any thread, the audio thread too.
+processing). Each should take under 2 ms. `redraw()`, `keys()` and `pads()`
+may be called from any thread, the audio thread too.
 
 ## Drawing well
 

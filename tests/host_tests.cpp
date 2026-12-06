@@ -4,6 +4,7 @@
 #include <sample_host/companion_package.h>
 #include <sample_host/page_file.h>
 #include <sample_host/screen.h>
+#include <cstddef>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -160,6 +161,12 @@ void screen_helpers() {
     CHECK(vst2_host_can_do("sampleScreen", false) == 1 && vst2_host_can_do("sampleScreenKeys", false) == 0 && vst2_host_can_do("sampleScreenKeys", true) == 1);
     CHECK(vst2_host_can_do("sendVstEvents", true) == 0 && vst2_host_can_do(nullptr, true) == 0);
     CHECK(vst2_host_vendor(0x53505343) == Vst2ScreenCall::Redraw && vst2_host_vendor(0x5350534B) == Vst2ScreenCall::Keys && vst2_host_vendor(1) == Vst2ScreenCall::None);
+    CHECK(vst2_host_vendor(0x53505350) == Vst2ScreenCall::Pads);
+    CHECK(vst2_host_can_do("sampleScreenPads", true) == 0 && vst2_host_can_do("sampleScreenPads", true, true) == 1);
+    CHECK(clap_screen_host_2_id("sample.screen-host/2") && !clap_screen_host_2_id("sample.screen-host/1") && !clap_screen_host_id("sample.screen-host/2"));
+    static_assert(offsetof(sample_screen_host_2_t, redraw) == offsetof(sample_screen_host_t, redraw)
+                  && offsetof(sample_screen_host_2_t, keys) == offsetof(sample_screen_host_t, keys), "version 2 starts as version 1");
+    static_assert(offsetof(sample_screen_frame_t, bank) + 1 == offsetof(sample_screen_frame_t, pots), "bank sits where reserved was");
     std::vector<uint32_t> a(320 * 218, 0x102030), b = a;
     CHECK(changed_rect(a.data(), b.data(), 320, 218, 320).empty());
     b[10 * 320 + 5] = 0xff000000u | 0x102030; // the top byte is not a change

@@ -29,18 +29,23 @@ code, and calls the library at the points below.
    `sample_host::clap_screen_host_id(id)`, return a `sample_screen_host_t`
    whose `redraw` marks the plug-in for a draw (and for a block, with
    `SAMPLE_SCREEN_RUN`) and whose `keys` keeps the bits. Both may be called
-   from any thread: use atomics.
+   from any thread: use atomics. With pad lights, answer
+   `sample_host::clap_screen_host_2_id(id)` too, with a
+   `sample_screen_host_2_t` whose `pads` copies the 16 colours (NULL: the
+   host's lights again); the same table may answer both IDs.
 2. After `plugin->init()`: `sample_host::clap_screen(plugin)` gives the
    plug-in's table, or null.
 
 ### VST2
 
 1. In the host's audioMaster callback:
-   - `audioMasterCanDo` (37): return `sample_host::vst2_host_can_do(text, keys)`
+   - `audioMasterCanDo` (37): return `sample_host::vst2_host_can_do(text, keys, pads)`
      when it is not 0, else the host's own answer. Pass `keys` true when the
-     host hands **MUTE** and **ERASE** to a page.
+     host hands **MUTE** and **ERASE** to a page, `pads` true when it takes
+     pad lights.
    - `audioMasterVendorSpecific` (35): `sample_host::vst2_host_vendor(index)`
-     says whether it is a redraw (value: flags) or keys (value: bits).
+     says whether it is a redraw (value: flags), keys (value: bits) or pads
+     (`ptr`: 16 colours, or null).
 2. After `effOpen`: `sample_host::vst2_screen(dispatch)`, where
    `dispatch(opcode, index, value, ptr)` calls the plug-in's dispatcher. It
    asks `effCanDo("sampleScreen")` first and makes the vendor call only on a
@@ -59,7 +64,10 @@ code, and calls the library at the points below.
   hold its last picture (first draw, another plug-in drew there, the area or
   its size changed).
 - Draw when the plug-in asked (`redraw`), after an input, and when something
-  in the frame changed (`playing`, `shift`, pots).
+  in the frame changed (`playing`, `shift`, pots, `bank`).
+- With pad lights: show the plug-in's colours on the pads while its track is
+  in view and no job of the host's own lights them, a held or sounding pad
+  flaring over them as usual; send `bank` in each frame.
 - After each draw and input, ask `controls()` and bind **K1**–**K3** to the
   three parameters as the host binds any parameter. Fill `pots` and
   `pots_live` from the host's pickup state (`sample_host::frame_pots()`).
