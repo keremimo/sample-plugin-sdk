@@ -66,16 +66,12 @@ struct DrumEuclid final : Effect {
         steps.ran(until);
     }
     void play_step(Out& out, uint32_t at) {
+        const int64_t number = steps.number(); // from the song's top, round its loop: a ring need not fit the loop
         std::array<bool, 128> taken {}; // the pads hit at this step: two lanes on one pad are one hit, the first lane's
         for (int n = 0; n < lanes; ++n) {
             auto& l = lane[size_t(n)];
-            // The step's number counts from the song's top. Its limit: where a loop ends inside a block, the host says so
-            // only in the next one, and the step on the loop's end was played as the one after the loop, not as its top.
-            // That is heard with a ring that does not fit the loop, or with CHANCE. A host that sends the loop's range
-            // (CLAP loop_start_beats and loop_end_beats, VST2 cycleStartPos and cycleEndPos) lets a plug-in number it
-            // as the top; this example does not read them.
-            const int count = of(n, STEPS), place = int((steps.next % count + count) % count), key = of(n, PAD);
-            if (!euclid(place, count, of(n, HITS), of(n, TURN)) || dice(steps.next, n) >= of(n, CHANCE) || taken[size_t(key)]) continue;
+            const int count = of(n, STEPS), place = int((number % count + count) % count), key = of(n, PAD);
+            if (!euclid(place, count, of(n, HITS), of(n, TURN)) || dice(number, n) >= of(n, CHANCE) || taken[size_t(key)]) continue;
             for (auto& other : lane) if (&other == &l || other.key == key) stop(out, at, other); // still on after a jump
             l.sounding = notes.start(out, at, Event {}, key, of(n, VELOCITY) / 127.0); // not where a note that came in plays
             if (!l.sounding) continue;

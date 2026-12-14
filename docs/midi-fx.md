@@ -119,13 +119,26 @@ plays a step twice, or leaves one out, when a step falls between two blocks.
 
 **The end of a loop.** The place comes once a block. When a loop ends inside a
 block, the plug-in hears of it one block later, and has already played the step
-on the loop's end. It counted that step as the one after the loop, not as the
-loop's top. This is heard where a step's number matters: in a one-bar song
-loop, a ring of 5 steps in Drum Euclid plays its first step on the first pass
-only, and Chance decides on another step number there. A host that sends the
-loop's range (CLAP `loop_start_beats` and `loop_end_beats`, VST2
-`cycleStartPos` and `cycleEndPos`) lets a plug-in count that step as the top.
-The examples do not read the range.
+on the loop's end. By its own count that is the step after the loop, but it is
+the loop's top. This is heard where a step's number matters: in a one-bar song
+loop, a ring of 5 steps would play its first step on the first pass only.
+
+Read the loop's range to number that step as the top:
+
+- CLAP: `loop_start_beats` and `loop_end_beats`, with
+  `CLAP_TRANSPORT_IS_LOOP_ACTIVE`.
+- VST2: `cycleStartPos` and `cycleEndPos`, with the flags
+  `kVstTransportCycleActive` (`1 << 2`) and `kVstCyclePosValid` (`1 << 12`).
+
+`Steps::number()` in the examples does it. Melodee sends the range while its
+song plays in a loop that will come round. A clip that loops has none: its
+place runs on. A host that sends no range leaves the step numbered as the one
+after the loop.
+
+**Swing.** In Melodee the place moves with the swing, so steps counted from it
+swing with the clip. The tempo is the plain one, and inside a block the plug-in
+counts on at that. Its steps are then at most half a block from the clip's, at
+75 % swing: 64 frames of 128.
 
 **After a bypass** the place is further on than where the plug-in stopped.
 Leave out the steps in between: played now, they are late. The examples do so

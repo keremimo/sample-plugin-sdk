@@ -81,6 +81,7 @@ double Steps::transport(uint32_t at, const Transport& t, double rate) {
     }
     playing = true;
     beats = from_beats = t.beats;
+    loop_from = t.loop_from; loop_to = t.loop_to;
     base = at;
     return jumped ? moved : 0;
 }

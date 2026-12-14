@@ -29,7 +29,7 @@ struct Message {
     bool operator==(const Message& o) const { return at == o.at && status == o.status && data1 == o.data1 && data2 == o.data2; }
 };
 using Messages = std::vector<Message>;
-struct Transport { bool playing = false; double beats = 0, tempo = 120; };
+struct Transport { bool playing = false; double beats = 0, tempo = 120, loop_from = 0, loop_to = 0; }; // the loop's range: equal, none
 
 struct Plugin {
     virtual ~Plugin() = default;
@@ -105,6 +105,9 @@ struct Clap final : Plugin {
         e.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | (t.playing ? uint32_t(CLAP_TRANSPORT_IS_PLAYING) : 0u);
         e.song_pos_beats = clap_beattime(std::llround(t.beats * double(CLAP_BEATTIME_FACTOR)));
         e.tempo = t.tempo;
+        e.loop_start_beats = clap_beattime(std::llround(t.loop_from * double(CLAP_BEATTIME_FACTOR)));
+        e.loop_end_beats = clap_beattime(std::llround(t.loop_to * double(CLAP_BEATTIME_FACTOR)));
+        if (t.loop_to > t.loop_from) e.flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
         return e;
     }
     Messages process(unsigned count, const Messages& in, const Transport& t, int later_at, Transport later) override {
@@ -238,7 +241,8 @@ struct Vst2 final : Plugin {
         in_block = true;
         if (!events.empty()) call(25, 0, 0, list.data());
         time.ppq = t.beats; time.tempo = t.tempo; time.rate = rate;
-        time.flags = (1 << 9) | (1 << 10) | (t.playing ? 2 : 0); // the place and the tempo hold; it plays
+        time.loop_start = t.loop_from; time.loop_end = t.loop_to;
+        time.flags = (1 << 9) | (1 << 10) | (t.playing ? 2 : 0) | (t.loop_to > t.loop_from ? (1 << 2) | (1 << 12) : 0); // the place and the tempo hold; it plays; it loops, in a range that holds
         effect->processReplacing(effect, nullptr, nullptr, frames); // no audio ports
         in_block = false;
         return sent;
@@ -519,25 +523,32 @@ void drum_euclid(const Open& open) {
         CHECK(p->block(100, {}, {}).empty());
     }
 
-    // A loop's limit. The place a host gives does not say that a loop ends inside the block: the step on its end is played
-    // as the one after the loop (the 17th), and is out before the host says that it was the top. A lane of 5 steps plays
-    // the top on the first pass only. A plug-in that reads the loop's range could play 0 on each pass.
-    for (const unsigned size : {112u, 700u, 4096u}) {
-        p = open(48000);
-        lane(*p, 0, 5, 2, 0);
-        lane(*p, 1, 16, 0, 0);
-        lane(*p, 2, 16, 0, 0);
-        Messages out;
-        int64_t at = 0;
-        for (; at < 4 * bar - 4096; at += size)
-            for (auto m : p->block(size, {}, {true, std::fmod(double(at) / 24000, 4), 120})) { m.at += at; out.push_back(m); }
-        Steps passes[4];
-        for (const auto& m : starts_of(out, 36)) { CHECK(m.at % step == 0); if (m.at < 4 * bar) passes[m.at / bar].push_back(int(m.at % bar / step)); }
-        CHECK((passes[0] == Steps {0, 3, 5, 8, 10, 13, 15}));
-        CHECK((passes[1] == Steps {3, 5, 8, 10, 13, 15} && passes[2] == passes[1]));
-        for (auto m : p->block(100, {}, {})) { m.at += at; out.push_back(m); }
-        balanced(out, true);
-    }
+    // The end of a loop inside a block, with a lane that does not fit the loop. A host that sends the loop's range: the
+    // step on its end is the top's, so each pass is the same. One that sends none: it is played as the one after the loop
+    // (the 17th), and is out before the host says that it was the top.
+    for (const bool range : {true, false})
+        for (const unsigned size : {1u, 112u, 128u, 700u, 4096u})
+            for (const int from : {0, 1}) // the loop: the first bar, or the second, where step 16 of the song is step 1 of the ring
+                for (const int chance : {100, 50}) {
+                    p = open(48000);
+                    lane(*p, 0, 5, chance == 100 ? 2 : 5, 0, 36, 100, chance);
+                    lane(*p, 1, 16, 0, 0);
+                    lane(*p, 2, 16, 0, 0);
+                    Messages out;
+                    int64_t at = 0;
+                    for (; at < (from + 4) * bar - 4096; at += size) {
+                        const double gone = double(at) / 24000, place = gone < from * 4 ? gone : from * 4 + std::fmod(gone, 4);
+                        for (auto m : p->block(size, {}, {true, place, 120, range ? from * 4.0 : 0, range ? from * 4 + 4.0 : 0})) { m.at += at; out.push_back(m); }
+                    }
+                    Steps passes[5];
+                    for (const auto& m : starts_of(out, 36)) { CHECK(m.at % step == 0); if (m.at < 5 * bar) passes[m.at / bar].push_back(int(m.at % bar / step)); }
+                    const Steps first = passes[from];
+                    if (chance == 100) CHECK((first == (from ? Steps {2, 4, 7, 9, 12, 14} : Steps {0, 3, 5, 8, 10, 13, 15})));
+                    if (range) CHECK(passes[from + 1] == first && passes[from + 2] == first);
+                    else if (size != 1 && size != 128 && chance == 100 && !from) CHECK((passes[1] == Steps {3, 5, 8, 10, 13, 15} && passes[2] == passes[1]));
+                    for (auto m : p->block(100, {}, {})) { m.at += at; out.push_back(m); }
+                    balanced(out, true);
+                }
 
     // Not run for less than half a step (a bypass), with a step in between: that one is left out, not played late. Ahead
     // by up to two blocks may be a tempo change or swing: the step is played at once.

@@ -83,6 +83,7 @@ private:
 struct Transport {
     bool playing = false;
     double beats = 0, tempo = 120; // quarter notes from the song's top; BPM
+    double loop_from = 0, loop_to = 0; // the loop the host plays, counted as beats; equal: none, or it does not say
 };
 
 // The transport as steps of one length: each comes once, at its frame, also where the tempo changes or the place jumps.
@@ -94,6 +95,13 @@ public:
     bool playing = false;
     int64_t next = 0; // the step to play next, from the song's top. Counted, not worked out each block: none is played twice or left out
     double place() const { return double(next) * length; } // the next step's, in quarter notes
+    // The next step as the song counts it: the one on the loop's end is the loop's top. `next` goes round only when the
+    // host's place does, a block later. For what depends on which step it is: a ring, a choice by chance, a picture.
+    int64_t number() const {
+        const double past = place() - loop_to;
+        if (loop_to <= loop_from || from_beats >= loop_to || past < -length / 16) return next;
+        return step_from(loop_from + std::fmod(std::max(past, 0.0), loop_to - loop_from));
+    }
     // The first frame at or after a place, and not before what has run. The hundredth: a place worked out a hair past a
     // frame is that frame's.
     double frame_of(double place) const { return std::max(double(done), base + std::ceil((place - beats) / per_frame - 0.01)); }
@@ -113,6 +121,7 @@ private:
     uint32_t base = 0, done = 0;       // the transport was last heard at frame `base`; the frames before `done` have run
     double beats = 0, per_frame = 0;   // the place at `base`, and how far a frame moves it
     double last_beats = 0, from_beats = 0; // the last step's place; where the last block began
+    double loop_from = 0, loop_to = 0;     // as Transport's
 };
 
 struct Param {

@@ -58,7 +58,9 @@ struct ClapOut final : Out {
 Transport clap_transport(const clap_event_transport* t) {
     constexpr uint32_t needed = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_IS_PLAYING;
     if (!t || (t->flags & needed) != needed) return {};
-    return {true, double(t->song_pos_beats) / double(CLAP_BEATTIME_FACTOR), t->tempo};
+    auto beats = [](clap_beattime place) { return double(place) / double(CLAP_BEATTIME_FACTOR); };
+    const bool loops = t->flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+    return {true, beats(t->song_pos_beats), t->tempo, loops ? beats(t->loop_start_beats) : 0, loops ? beats(t->loop_end_beats) : 0};
 }
 bool clap_value(Effect& effect, const clap_event_header* h) {
     if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) return false;
@@ -268,7 +270,7 @@ struct Vst2Time {
 };
 constexpr int32_t vst2_magic = ('V' << 24) | ('s' << 16) | ('t' << 8) | 'P';
 constexpr int32_t vst2_can_replace = 1 << 4;
-constexpr int32_t vst2_playing = 1 << 1, vst2_has_beats = 1 << 9, vst2_has_tempo = 1 << 10;
+constexpr int32_t vst2_playing = 1 << 1, vst2_loops = 1 << 2, vst2_has_beats = 1 << 9, vst2_has_tempo = 1 << 10, vst2_has_loop = 1 << 12;
 enum : int32_t { eff_open = 0, eff_close = 1, eff_get_param_label = 6, eff_get_param_display = 7, eff_get_param_name = 8,
                  eff_set_sample_rate = 10, eff_mains_changed = 12, eff_process_events = 25, eff_get_effect_name = 45,
                  eff_get_vendor_string = 47, eff_get_product_string = 48, eff_vendor_specific = 50, eff_can_do = 51,
@@ -331,6 +333,12 @@ struct Vst2Out final : Out {
     }
 };
 
+Transport vst2_transport(const Vst2Time* t) {
+    constexpr int32_t needed = vst2_playing | vst2_has_beats | vst2_has_tempo, loop = vst2_loops | vst2_has_loop;
+    if (!t || (t->flags & needed) != needed) return {};
+    const bool loops = (t->flags & loop) == loop;
+    return {true, t->beats, t->tempo, loops ? t->loop_start : 0, loops ? t->loop_end : 0};
+}
 // The notes go out from here, not from eff_process_events: only here is the block's length known, and its transport set.
 void vst2_process(Vst2Effect* e, float**, float**, int32_t frames) {
     auto& s = vst2_of(e);
@@ -339,8 +347,7 @@ void vst2_process(Vst2Effect* e, float**, float**, int32_t frames) {
     Vst2Out out(s);
     fx.begin(out);
     const auto* time = reinterpret_cast<const Vst2Time*>(s.host(e, host_get_time, 0, vst2_has_beats | vst2_has_tempo, nullptr, 0));
-    constexpr int32_t needed = vst2_playing | vst2_has_beats | vst2_has_tempo;
-    fx.transport(out, 0, time && (time->flags & needed) == needed ? Transport {true, time->beats, time->tempo} : Transport {});
+    fx.transport(out, 0, vst2_transport(time));
     for (int n = 0; n < s.in_count; ++n) {
         const auto& midi = s.in[size_t(n)];
         Event event;

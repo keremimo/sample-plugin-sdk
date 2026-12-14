@@ -27,7 +27,7 @@ struct Pulse final : Effect {
             Event from; // no note that came in
             sounding = notes.start(out, uint32_t(on), from, int(value(0)), 100 / 127.0);
             end_beats = steps.place() + value(1) / 100 * steps.length;
-            if (sounding) lit.store(int(((steps.next % 8) + 8) % 8), std::memory_order_relaxed);
+            if (sounding) lit.store(int(((steps.number() % 8) + 8) % 8), std::memory_order_relaxed);
             steps.took();
         }
         steps.ran(until);
