@@ -52,6 +52,14 @@ struct Clap final : Plugin {
     Messages sent;
     uint32_t frames = 0;
     int refuse = 0; // this many events are not taken
+    bool raw = false;                   // notes go in as raw MIDI
+    std::vector<clap_event_note> queued; // for the end of the next block: what a Message cannot say
+    void end(uint32_t at, uint16_t type, int16_t key, int16_t channel, int32_t id) {
+        clap_event_note n {};
+        n.header = {sizeof(n), at, CLAP_CORE_EVENT_SPACE_ID, type, 0};
+        n.note_id = id; n.port_index = key < 0 ? int16_t(-1) : int16_t(0); n.channel = channel; n.key = key;
+        queued.push_back(n);
+    }
     Clap(void* library, double r) {
         clap = true; rate = r;
         entry = static_cast<const clap_plugin_entry*>(dlsym(library, "clap_entry"));
@@ -98,7 +106,7 @@ struct Clap final : Plugin {
             if (!told && m.at >= later_at) tell();
             const int kind = m.status & 0xf0;
             Any a {};
-            if (kind == 0x80 || kind == 0x90) {
+            if (!raw && (kind == 0x80 || kind == 0x90)) {
                 a.note = {};
                 a.note.header = {sizeof(a.note), uint32_t(m.at), CLAP_CORE_EVENT_SPACE_ID, uint16_t(kind == 0x90 ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0};
                 a.note.note_id = m.id; a.note.channel = int16_t(m.status & 15); a.note.key = int16_t(m.data1); a.note.velocity = m.data2 / 127.0;
@@ -110,17 +118,19 @@ struct Clap final : Plugin {
             events.push_back(a);
         }
         if (!told) tell();
+        for (const auto& n : queued) { Any a {}; a.note = n; events.push_back(a); }
+        queued.clear();
         clap_input_events list {&events, [](const clap_input_events* l) { return uint32_t(static_cast<std::vector<Any>*>(l->ctx)->size()); },
                                 [](const clap_input_events* l, uint32_t n) -> const clap_event_header* { return &(*static_cast<std::vector<Any>*>(l->ctx))[n].header; }};
         clap_output_events out {this, [](const clap_output_events* l, const clap_event_header* e) {
             auto& self = *static_cast<Clap*>(l->ctx);
             if (self.refuse > 0) { --self.refuse; return false; }
             CHECK(e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->time < self.frames);
-            if (e->type == CLAP_EVENT_NOTE_ON || e->type == CLAP_EVENT_NOTE_OFF) {
+            if (e->type == CLAP_EVENT_NOTE_ON || e->type == CLAP_EVENT_NOTE_OFF || e->type == CLAP_EVENT_NOTE_CHOKE) { // a choke is an end
                 const auto& n = *reinterpret_cast<const clap_event_note*>(e);
-                CHECK(e->size == sizeof(n) && n.port_index == 0 && n.channel >= 0 && n.key >= 0);
                 const bool on = e->type == CLAP_EVENT_NOTE_ON;
-                self.sent.push_back({int64_t(e->time), (on ? 0x90 : 0x80) | n.channel, n.key, on ? int(std::lround(n.velocity * 127)) : 0, n.note_id});
+                CHECK(e->size == sizeof(n) && (!on || (n.port_index == 0 && n.channel >= 0 && n.key >= 0)));
+                self.sent.push_back({int64_t(e->time), (on ? 0x90 : 0x80) | std::max<int>(n.channel, 0), n.key, on ? int(std::lround(n.velocity * 127)) : 0, n.note_id});
             } else {
                 CHECK(e->type == CLAP_EVENT_MIDI);
                 const auto& m = *reinterpret_cast<const clap_event_midi*>(e);
@@ -347,10 +357,33 @@ void pulse(const Open& open) {
         for (auto m : p->block(100, {}, {true, beats - std::floor(beats), 120})) { m.at += at; out.push_back(m); }
     }
     balanced(out, false);
-int64_t last = -50;
+    int64_t last = -50;
     unsigned ons = 0, good = 0;
     for (const auto& m : out) if ((m.status & 0xf0) == 0x90) { good += m.at == last + 12000; last = m.at; ++ons; }
     CHECK(ons == 8 && good == 8 && out.size() == 15); // the first one is at the top that was passed before the run
+    // Shorter loops, and one that is no whole number of steps: the step at the top comes round each time, once.
+    struct { double beats; int starts; } const loops[] {{0.125, 63}, {0.25, 31}, {0.5, 16}, {0.75, 21}};
+    for (const auto& loop : loops)
+        for (const unsigned size : {1u, 100u, 128u}) {
+            p->reset();
+            run(*p, 100, 100, {}, stopped);
+            out.clear();
+            int starts = 0;
+            for (int64_t at = 0; at < 24000 * 8; at += size) {
+                for (auto m : p->block(size, {}, {true, std::fmod(double(at + 50) / 24000, loop.beats), 120})) { m.at += at; out.push_back(m); starts += (m.status & 0xf0) == 0x90; }
+            }
+            balanced(out, false);
+            if (size == 1 && loop.beats != 0.5) CHECK(starts == loop.starts + (loop.beats != 0.75)); // the last top is heard of too
+            else CHECK(starts == loop.starts);
+        }
+    // Moved to just before a step with the note turned meanwhile: the one that sounds ends before the next starts.
+    p->reset();
+    run(*p, 100, 100, {}, stopped);
+    run(*p, 25000, 100, {}, plays(*p, 120));
+    p->set(0, 40 / 127.0f);
+    out = run(*p, 2400, 100, {}, plays(*p, 120, 8.45));
+    CHECK((out.size() == 2 && out[0] == Message {1200, 0x80, own, 0} && out[1].at == 1200 && out[1].status == 0x90 && out[1].data1 == 40));
+    p->set(0, float(own) / 127.0f);
     p->reset();
     run(*p, 100, 100, {}, stopped);
     // The tempo changed under a note: no note twice, none left.
@@ -467,6 +500,35 @@ void clap_says(void* library, const char* id) {
         return int64_t(size);
     }};
     CHECK(state->load(q.plugin, &from) && q.params->get_value(q.plugin, 1, &read) && read == set);
+    // Ends that name a note by its id, its key or its channel alone, and a choke. The second notes end with them, and
+    // nothing is left for an All Notes Off to end.
+    Clap w(library, 48000);
+    const bool adds = !std::strcmp(id, "sample-plugin-sdk.octaver");
+    struct { uint16_t type; int16_t key, channel; int32_t id; bool first, second; } const ends[] {
+        {CLAP_EVENT_NOTE_OFF, -1, -1, 1, true, false}, {CLAP_EVENT_NOTE_CHOKE, -1, 0, 2, false, true}, {CLAP_EVENT_NOTE_OFF, 60, -1, -1, true, false},
+        {CLAP_EVENT_NOTE_CHOKE, 60, 0, 1, true, false}, {CLAP_EVENT_NOTE_OFF, 60, 0, 2, false, false}, {CLAP_EVENT_NOTE_OFF, -1, 1, -1, false, false},
+        {CLAP_EVENT_NOTE_OFF, -1, 0, -1, true, true}, {CLAP_EVENT_NOTE_CHOKE, -1, -1, -1, true, true},
+    };
+    for (const auto& e : ends) {
+        w.block(64, {{0, 0x90, 60, 100, 1}, {0, 0x90, 64, 100, 2}}, {});
+        w.end(9, e.type, e.key, e.channel, e.id);
+        auto out = w.block(64, {}, {});
+        CHECK(std::count_if(out.begin(), out.end(), [&](const Message& m) { return m.data1 == e.key && m.status >> 4 == 8 && m.at == 9; }) == 1); // passed on
+        CHECK(notes_of(out, 72).size() == size_t(adds && e.first) && notes_of(out, 76).size() == size_t(adds && e.second));
+        out = w.block(64, {{0, 0xb0, 123, 0}}, {}); // ends what is left, and no more
+        CHECK(notes_of(out, 60).size() == size_t(!e.first) && notes_of(out, 64).size() == size_t(!e.second));
+        CHECK(notes_of(out, 72).size() == size_t(adds && !e.first) && notes_of(out, 76).size() == size_t(adds && !e.second));
+        CHECK(w.block(64, {{0, 0xb0, 123, 0}}, {}).size() == 1);
+    }
+    // Notes as raw MIDI, as a host may send them; a start with no velocity is an end.
+    w.raw = true;
+    auto midi = w.block(64, {{3, 0x90, 60, 100}, {8, 0x80, 60, 0}, {9, 0x90, 60, 90}, {20, 0x90, 60, 0}}, {});
+    CHECK(midi.size() == (adds ? 8u : 4u) && notes_of(midi, 72).size() == (adds ? 4u : 0u));
+    CHECK((midi.front() == Message {3, 0x90, 60, 100} && midi.back().at == 20));
+    midi.erase(std::remove(midi.begin(), midi.end(), Message {20, 0x90, 60, 0}), midi.end());
+    midi.push_back({20, 0x80, 60, 0});
+    balanced(midi, true);
+    CHECK(w.block(64, {{0, 0xb0, 123, 0}}, {}).size() == 1);
     // A host with no room: an end it did not take comes again in the next block.
     q.block(64, {{0, 0x90, 60, 100}}, {});
     q.refuse = 2;
@@ -487,6 +549,11 @@ void vst2_says(void* library, int32_t id) {
     const auto out = p.block(64, {{70, 0x80, 60, 0}, {-3, 0x90, 60, 100}}, {});
     CHECK((out.size() >= 2 && out.front().at == 0 && out.back().at == 63));
     balanced(out, true);
+    // A start with no velocity is an end: the second note's too, and nothing is left to end.
+    const auto quiet = p.block(64, {{0, 0x90, 60, 100}, {30, 0x90, 60, 0}}, {});
+    CHECK(std::count(quiet.begin(), quiet.end(), Message {30, 0x90, 60, 0}) == 1);
+    CHECK(notes_of(quiet, 72).empty() || notes_of(quiet, 72).back() == (Message {30, 0x80, 72, 0}));
+    CHECK(p.block(64, {{0, 0xb0, 123, 0}}, {}).size() == 1);
 }
 } // namespace
 

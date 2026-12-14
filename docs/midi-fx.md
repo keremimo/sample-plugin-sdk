@@ -59,19 +59,24 @@ process->out_events->try_push(process->out_events, &note.header);
 ```
 
 Let the note input port take both `CLAP_NOTE_DIALECT_CLAP` and
-`CLAP_NOTE_DIALECT_MIDI`. With CLAP notes alone the plug-in gets no controllers
-and no key pressure.
+`CLAP_NOTE_DIALECT_MIDI`. With CLAP notes alone the plug-in gets no controllers,
+no key pressure, and no All Sound Off (120) or All Notes Off (123) as messages.
+
+The host sends those two as CLAP notes first: 120 as a choke, 123 as an end, for
+each key that went into the plug-in. Take a choke as an end. The messages
+themselves follow only if the port takes the MIDI dialect. Without it, nothing
+tells the plug-in to end notes of its own that no key started.
 
 **VST2.** Call the host with `audioMasterProcessEvents` (8) and a list of MIDI
 events, from `processReplacing`.
 
 ```cpp
-VstMidiEvent on {};   // 32 bytes; the structs are in examples/midi-fx/formats.cpp
-on.type = 1; on.byteSize = sizeof(on); on.deltaFrames = frame;
-on.midiData[0] = 0x90; on.midiData[1] = 60; on.midiData[2] = 100;
-VstEvents list {};
-list.numEvents = 1; list.events[0] = (VstEvent*) &on;
-audioMaster(effect, 8, 0, 0, &list, 0);
+Vst2Midi on {}; // this and Vst2Events are in examples/midi-fx/formats.cpp
+on.type = 1; on.size = sizeof(on); on.at = frame;
+on.bytes[0] = 0x90; on.bytes[1] = 60; on.bytes[2] = 100;
+Vst2Events<1> list {};
+list.count = 1; list.events[0] = &on;
+host(effect, 8, 0, 0, &list, 0); // the callback VSTPluginMain was given
 ```
 
 Keep the events that came with `effProcessEvents` until `processReplacing`:
@@ -91,7 +96,9 @@ events as one list in time order, from the thread that called
 | No notes out | The track is silent. That is right for a filter or a gate, and wrong for a plug-in that forgets rule 4. |
 | Sample rate | The device's, with no converter. Read it in `activate()` or `effSetSampleRate`; do not assume 44.1 kHz. |
 | Blocks | Any length up to the announced one. It is run in every block, with or without notes in. |
-| Bypass | It is not run, and the host ends its notes. When it is back, All Sound Off (120) and All Notes Off (123) come first. |
+| Stop | The host ends what sounds. A plug-in that ignores the transport may start new notes after it, and they are played. |
+| Muted track | The host ends what sounds, and nothing the plug-in starts is heard. |
+| Bypass | It is not run, and the host ends its notes. When it is back, All Sound Off and All Notes Off come first; for how a CLAP plug-in gets them, see [Notes out](#notes-out). |
 | Plug-in stopped or removed | The host ends its notes. |
 
 ## Notes of its own
