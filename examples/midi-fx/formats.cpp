@@ -147,14 +147,24 @@ void clap_flush(const clap_plugin* p, const clap_input_events* in, const clap_ou
 }
 const clap_plugin_params clap_params {clap_param_count, clap_param_get, clap_param_value, clap_value_text, clap_text_value, clap_flush};
 
+// A stream may take or give fewer bytes than asked for: again from there, until all are through, it ends (0) or fails (-1).
 bool clap_save(const clap_plugin* p, const clap_ostream* out) {
     float v[param_count];
     for (int n = 0; n < param_count; ++n) v[n] = clap_effect(p).value(n);
-    return out->write(out, v, sizeof(v)) == int64_t(sizeof(v));
+    for (size_t done = 0; done < sizeof(v);) {
+        const int64_t n = out->write(out, reinterpret_cast<const char*>(v) + done, sizeof(v) - done);
+        if (n <= 0) return false;
+        done += size_t(n);
+    }
+    return true;
 }
 bool clap_load(const clap_plugin* p, const clap_istream* in) {
     float v[param_count];
-    if (in->read(in, v, sizeof(v)) != int64_t(sizeof(v))) return false;
+    for (size_t done = 0; done < sizeof(v);) {
+        const int64_t n = in->read(in, reinterpret_cast<char*>(v) + done, sizeof(v) - done);
+        if (n <= 0) return false;
+        done += size_t(n);
+    }
     for (int n = 0; n < param_count; ++n) clap_effect(p).set(n, v[n]);
     return true;
 }

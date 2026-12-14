@@ -538,6 +538,63 @@ void clap_says(void* library, const char* id) {
     CHECK(!late.empty() && late[0].at == 0 && notes_of(late, 60).size() == 1);
 }
 
+// Its values through streams that move a few bytes at a time, as CLAP lets a host do, and through ones that end early
+// (0) or fail (-1): those are refused, and the plug-in keeps its values.
+void clap_state(void* library) {
+    struct Stream {
+        std::vector<uint8_t> bytes;
+        uint64_t step = 3;
+        size_t room = SIZE_MAX, at = 0; // after `room` bytes `stopped` is the answer
+        int64_t stopped = 0;
+        uint64_t next(uint64_t size, size_t done) const { return std::min<uint64_t>({size, step, room - std::min(room, done)}); }
+    };
+    auto save = [](const clap_ostream* o, const void* data, uint64_t size) {
+        auto& s = *static_cast<Stream*>(o->ctx);
+        const uint64_t n = s.next(size, s.bytes.size());
+        auto* from = static_cast<const uint8_t*>(data);
+        s.bytes.insert(s.bytes.end(), from, from + n);
+        return n ? int64_t(n) : s.stopped;
+    };
+    auto load = [](const clap_istream* i, void* data, uint64_t size) {
+        auto& s = *static_cast<Stream*>(i->ctx);
+        const uint64_t n = std::min<uint64_t>(s.next(size, s.at), s.bytes.size() - s.at);
+        std::memcpy(data, s.bytes.data() + s.at, n);
+        s.at += n;
+        return n ? int64_t(n) : s.stopped;
+    };
+    Clap p(library, 48000), q(library, 48000);
+    auto* state = static_cast<const clap_plugin_state*>(p.plugin->get_extension(p.plugin, CLAP_EXT_STATE));
+    CHECK(state);
+    if (!state) return;
+    auto values = [](Clap& c) {
+        std::vector<double> out(c.params->count(c.plugin));
+        for (uint32_t n = 0; n < out.size(); ++n) { clap_param_info info {}; CHECK(c.params->get_info(c.plugin, n, &info) && c.params->get_value(c.plugin, info.id, &out[n])); }
+        return out;
+    };
+    for (uint32_t n = 0; n < p.params->count(p.plugin); ++n) p.set(int(n), n % 2 ? 1.0f : 0.0f);
+    clap_input_events in {&p.values, [](const clap_input_events* l) { return uint32_t(static_cast<decltype(p.values)*>(l->ctx)->size()); },
+                          [](const clap_input_events* l, uint32_t n) -> const clap_event_header* { return &(*static_cast<decltype(p.values)*>(l->ctx))[n].header; }};
+    clap_output_events none {nullptr, [](const clap_output_events*, const clap_event_header*) { return true; }};
+    p.params->flush(p.plugin, &in, &none);
+    const auto set = values(p), fresh = values(q);
+    CHECK(set != fresh);
+    Stream whole;
+    clap_ostream to {&whole, save};
+    CHECK(state->save(p.plugin, &to) && !whole.bytes.empty());
+    for (const int64_t stopped : {0, -1}) {
+        Stream cut;
+        cut.room = 5; cut.stopped = stopped;
+        clap_ostream full {&cut, save};
+        CHECK(!state->save(p.plugin, &full) && cut.bytes.size() == 5);
+        Stream part;
+        part.bytes = whole.bytes; part.room = 5; part.stopped = stopped;
+        clap_istream ends {&part, load};
+        CHECK(!state->load(q.plugin, &ends) && values(q) == fresh);
+    }
+    clap_istream from {&whole, load};
+    CHECK(state->load(q.plugin, &from) && values(q) == set);
+}
+
 void vst2_says(void* library, int32_t id) {
     Vst2 p(library, 48000);
     CHECK(p.effect->magic == 0x56737450 && p.effect->uniqueID == id && p.effect->numParams == 2);
@@ -568,7 +625,7 @@ int main(int argc, char** argv) {
             where = std::string(e.name) + (clap ? ".clap" : ".so");
             void* library = dlopen((folder + "/" + where).c_str(), RTLD_NOW | RTLD_LOCAL);
             if (!library) { std::fprintf(stderr, "%s\n", dlerror()); ++failures; continue; }
-            if (clap) clap_says(library, e.id);
+            if (clap) { clap_says(library, e.id); clap_state(library); }
             else vst2_says(library, e.unique);
             const Open open = [=](double rate) -> std::unique_ptr<Plugin> {
                 if (clap) return std::make_unique<Clap>(library, rate);
@@ -578,6 +635,9 @@ int main(int argc, char** argv) {
             any(open);
         }
     }
+    where = "screen-example.clap"; // an audio effect: its state alone
+    if (void* library = dlopen((folder + "/" + where).c_str(), RTLD_NOW | RTLD_LOCAL)) clap_state(library);
+    else { std::fprintf(stderr, "%s\n", dlerror()); ++failures; }
     if (failures) { std::printf("midi fx: %d failed\n", failures); return 1; }
     std::printf("midi fx ok\n");
     return 0;

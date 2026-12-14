@@ -117,6 +117,11 @@ Count the steps you have played, and start again from the place when it is not
 where the last block ended. Working out each block's steps from the place alone
 plays a step twice, or leaves one out, when a step falls between two blocks.
 
+A host can send a MIDI track early, for a device that is heard late. Past what
+its audio latency covers, notes of the plug-in's own go out less early than the
+clip's, and do not line up with them exactly. An answer in the same block to a
+note that came in keeps its place by it.
+
 ## Two things that do not work
 
 - **A MIDI port of your own.** Notes a plug-in sends through a port it opens
