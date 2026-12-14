@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-// What a MIDI FX has sounding (midi_fx.h).
+// What a MIDI FX has sounding, and the transport as steps (midi_fx.h).
 #include "midi_fx.h"
 
 namespace {
@@ -55,4 +55,28 @@ std::array<uint64_t, 4> Notes::keys() const {
     std::array<uint64_t, 4> bits {};
     for (unsigned n = 0; n < count; ++n) bits[(notes[n].own ? 2 : 0) + notes[n].key / 64] |= uint64_t(1) << (notes[n].key % 64);
     return bits;
+}
+
+double Steps::transport(uint32_t at, const Transport& t, double rate) {
+    if (!t.playing) { playing = false; return 0; }
+    // Against where it would be had it gone on. Half a step ahead, or behind where the last block began: it was moved
+    // (a locate, a loop). Less is the tempo's change.
+    const double expected = beats + (at - base) * per_frame, moved = t.beats - expected, last = expected - from_beats;
+    per_frame = std::clamp(t.tempo, 1.0, 999.0) / 60 / rate;
+    const bool jumped = playing && (moved > length / 2 || -moved > std::max(last, length / 16));
+    if (!playing) {
+        next = step_from(t.beats);
+        last_beats = -1e9; // none yet
+    } else if (jumped) {
+        next = step_from(t.beats);
+        // A host says its place once a block: a loop that came round inside the last one had its top there. A step
+        // passed since is played now, unless it was played as the one at the loop's end.
+        const double passed = t.beats - double(next - 1) * length;
+        if (moved < 0 && passed <= last && std::fabs(expected - last_beats - passed) > length / 16) --next;
+        last_beats += moved;
+    }
+    playing = true;
+    beats = from_beats = t.beats;
+    base = at;
+    return jumped ? moved : 0;
 }

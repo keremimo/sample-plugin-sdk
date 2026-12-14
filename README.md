@@ -51,7 +51,7 @@ build/sample-preview build/screen-example.clap out wheel:10 plus push k1:64
 | `include/` | the formats, plain C: copy into a plug-in or a host |
 | `host/` | the host library, C++17 |
 | `examples/screen-example/` | Screen Example: a drive effect with its own page and strip, CLAP and VST2 in one source |
-| `examples/midi-fx/` | Octaver and Pulse: two MIDI FX with screens, CLAP and VST2 in one source |
+| `examples/midi-fx/` | Octaver, Pulse and Drum Euclid: three MIDI FX with screens, CLAP and VST2 in one source |
 | `examples/page-skin/` | a page file with a skin |
 | `tools/preview/` | `sample-preview`: a plug-in's screen as PNGs, a companion screen too |
 | `tools/companion-helper/` | the process companion screens run in |

@@ -63,7 +63,7 @@ Transport clap_transport(const clap_event_transport* t) {
 bool clap_value(Effect& effect, const clap_event_header* h) {
     if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) return false;
     const auto& v = *reinterpret_cast<const clap_event_param_value*>(h);
-    if (v.param_id < uint32_t(param_count)) effect.set(int(v.param_id), float(v.value));
+    if (v.param_id < uint32_t(info.count)) effect.set(int(v.param_id), float(v.value));
     return true;
 }
 
@@ -99,7 +99,7 @@ clap_process_status clap_process(const clap_plugin* p, const clap_process* proce
     effect.run(out, process->frames_count);
     effect.end_block(process->frames_count);
     if (effect.wants_draw(process->frames_count) && s.screen_host) s.screen_host->redraw(s.host, 0);
-    return CLAP_PROCESS_CONTINUE; // Pulse plays with nothing coming in
+    return CLAP_PROCESS_CONTINUE; // Pulse and Drum Euclid play with nothing coming in
 }
 
 uint32_t clap_note_count(const clap_plugin*, bool) { return 1; }
@@ -114,9 +114,9 @@ bool clap_note_info(const clap_plugin*, uint32_t index, bool input, clap_note_po
 }
 const clap_plugin_note_ports clap_note_ports {clap_note_count, clap_note_info};
 
-uint32_t clap_param_count(const clap_plugin*) { return param_count; }
+uint32_t clap_param_count(const clap_plugin*) { return uint32_t(info.count); }
 bool clap_param_get(const clap_plugin*, uint32_t index, clap_param_info* out) {
-    if (index >= uint32_t(param_count)) return false;
+    if (index >= uint32_t(info.count)) return false;
     const auto& p = info.params[index];
     *out = {};
     out->id = index;
@@ -128,12 +128,12 @@ bool clap_param_get(const clap_plugin*, uint32_t index, clap_param_info* out) {
     return true;
 }
 bool clap_param_value(const clap_plugin* p, clap_id id, double* out) {
-    if (id >= uint32_t(param_count)) return false;
+    if (id >= uint32_t(info.count)) return false;
     *out = clap_effect(p).value(int(id));
     return true;
 }
 bool clap_value_text(const clap_plugin*, clap_id id, double v, char* out, uint32_t size) {
-    if (id >= uint32_t(param_count)) return false;
+    if (id >= uint32_t(info.count)) return false;
     info.params[id].text(float(v), out, size);
     return true;
 }
@@ -149,23 +149,25 @@ const clap_plugin_params clap_params {clap_param_count, clap_param_get, clap_par
 
 // A stream may take or give fewer bytes than asked for: again from there, until all are through, it ends (0) or fails (-1).
 bool clap_save(const clap_plugin* p, const clap_ostream* out) {
-    float v[param_count];
-    for (int n = 0; n < param_count; ++n) v[n] = clap_effect(p).value(n);
-    for (size_t done = 0; done < sizeof(v);) {
-        const int64_t n = out->write(out, reinterpret_cast<const char*>(v) + done, sizeof(v) - done);
+    float v[param_most];
+    const size_t size = size_t(info.count) * sizeof(float);
+    for (int n = 0; n < info.count; ++n) v[n] = clap_effect(p).value(n);
+    for (size_t done = 0; done < size;) {
+        const int64_t n = out->write(out, reinterpret_cast<const char*>(v) + done, size - done);
         if (n <= 0) return false;
         done += size_t(n);
     }
     return true;
 }
 bool clap_load(const clap_plugin* p, const clap_istream* in) {
-    float v[param_count];
-    for (size_t done = 0; done < sizeof(v);) {
-        const int64_t n = in->read(in, reinterpret_cast<char*>(v) + done, sizeof(v) - done);
+    float v[param_most];
+    const size_t size = size_t(info.count) * sizeof(float);
+    for (size_t done = 0; done < size;) {
+        const int64_t n = in->read(in, reinterpret_cast<char*>(v) + done, size - done);
         if (n <= 0) return false;
         done += size_t(n);
     }
-    for (int n = 0; n < param_count; ++n) clap_effect(p).set(n, v[n]);
+    for (int n = 0; n < info.count; ++n) clap_effect(p).set(n, v[n]);
     return true;
 }
 const clap_plugin_state clap_state {clap_save, clap_load};
@@ -178,8 +180,8 @@ bool clap_screen_input(const void* p, const sample_screen_input_t* in) {
     if (changed && s.host_params) s.host_params->rescan(s.host, CLAP_PARAM_RESCAN_VALUES); // the host reads its values again
     return used;
 }
-void screen_controls(const void*, uint32_t ids[3]) { ids[0] = 0; ids[1] = 1; ids[2] = SAMPLE_SCREEN_NO_CONTROL; } // both formats' ID is the index
-const sample_screen_t clap_screen {clap_screen_draw, clap_screen_input, screen_controls};
+void clap_screen_controls(const void* p, uint32_t ids[3]) { clap_effect(p).controls(ids); }
+const sample_screen_t clap_screen {clap_screen_draw, clap_screen_input, clap_screen_controls};
 
 const void* clap_extension(const clap_plugin*, const char* id) { // no audio ports extension: it has none
     if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &clap_note_ports;
@@ -347,12 +349,12 @@ void vst2_process(Vst2Effect* e, float**, float**, int32_t frames) {
 
 // VST2's values are 0..1.
 float vst2_get(Vst2Effect* e, int32_t n) {
-    if (n < 0 || n >= param_count) return 0;
+    if (n < 0 || n >= info.count) return 0;
     const auto& p = info.params[n];
     return (vst2_of(e).fx->value(n) - p.min) / (p.max - p.min);
 }
 void vst2_set(Vst2Effect* e, int32_t n, float v) {
-    if (n >= 0 && n < param_count) vst2_of(e).fx->set(n, info.params[n].min + v * (info.params[n].max - info.params[n].min));
+    if (n >= 0 && n < info.count) vst2_of(e).fx->set(n, info.params[n].min + v * (info.params[n].max - info.params[n].min));
 }
 
 bool vst2_screen_draw(const void* e, const sample_screen_frame_t* frame) { return vst2_of(e).fx->draw(frame); }
@@ -363,14 +365,15 @@ bool vst2_screen_input(const void* e, const sample_screen_input_t* in) {
     if (changed) s.host(&s.effect, host_automate, s.fx->focus, 0, nullptr, vst2_get(&s.effect, s.fx->focus)); // the host hears the new value
     return used;
 }
-const sample_screen_t vst2_screen {vst2_screen_draw, vst2_screen_input, screen_controls};
+void vst2_screen_controls(const void* e, uint32_t ids[3]) { vst2_of(e).fx->controls(ids); }
+const sample_screen_t vst2_screen {vst2_screen_draw, vst2_screen_input, vst2_screen_controls};
 
 // Text to the host, cut to fit: VST2 gives names and values 8 bytes, the rest 64.
 void vst2_copy(void* ptr, const char* s, size_t size = 64) { if (ptr) std::snprintf(static_cast<char*>(ptr), size, "%s", s); }
 
 intptr_t vst2_dispatch(Vst2Effect* e, int32_t opcode, int32_t index, intptr_t value, void* ptr, float opt) {
     auto& s = vst2_of(e);
-    const bool param = index >= 0 && index < param_count;
+    const bool param = index >= 0 && index < info.count;
     switch (opcode) {
     case eff_open:
         s.screens = s.host(e, host_can_do, 0, 0, (void*) SAMPLE_SCREEN_VST2_CANDO, 0) == 1;
@@ -423,7 +426,7 @@ __attribute__((visibility("default"))) Vst2Effect* VSTPluginMain(Vst2Host host) 
     e.dispatcher = vst2_dispatch;
     e.set_parameter = vst2_set;
     e.get_parameter = vst2_get;
-    e.params = param_count;
+    e.params = info.count;
     e.flags = vst2_can_replace; // not a synth; no audio in or out
     e.object = s;
     e.unique_id = info.vst2_id;

@@ -49,13 +49,20 @@ size_check strip144 "$out/clap/5.png" 320x144
 check toonarrow 1 "error=size 200x160" -- "$B/sample-preview" "$B/screen-example.clap" "$out/x1" size:200x160
 check tooshort 1 "error=size 320x80" -- "$B/sample-preview" "$B/screen-example.clap" "$out/x2" strip size:320x80
 
-# The MIDI FX examples draw theirs the same way, in both formats: two values on K1 and K2, nothing on K3.
+# The MIDI FX examples draw theirs the same way, in both formats. Octaver and Pulse: two values on K1 and K2, nothing on K3.
 for fx in octaver pulse; do
     check "$fx" 0 "screen=own" "controls=0,1,-1" "written=6" -- "$B/sample-preview" "$B/$fx.clap" "$out/$fx" plus wheel:5 push k1:64 strip
     check "$fx-vst2" 0 "screen=own" "controls=0,1,-1" "written=4" -- "$B/sample-preview" "$B/$fx.so" "$out/$fx-vst2" size:240x160 strip size:240x96
     size_check "$fx" "$out/$fx/5.png" 320x144
     size_check "$fx-vst2" "$out/$fx-vst2/3.png" 240x96
 done
+# Drum Euclid: three values of the lane in hand, three more with SHIFT; Plus and the wheel pick the lane.
+check drum_euclid 0 "controls=0,1,2" "controls=3,4,5" "controls=6,7,8" "controls=12,13,14" "written=7" -- "$B/sample-preview" "$B/drum_euclid.clap" "$out/drum_euclid" shift shift plus wheel:1 strip size:320x96
+check drum_euclid-vst2 0 "screen=own" "controls=0,1,2" "controls=9,10,11" "written=6" -- "$B/sample-preview" "$B/drum_euclid.so" "$out/drum_euclid-vst2" plus shift size:240x160 strip size:240x96
+size_check drum_euclid "$out/drum_euclid/0.png" 320x218
+size_check drum_euclid "$out/drum_euclid/5.png" 320x144
+size_check drum_euclid "$out/drum_euclid/6.png" 320x96
+size_check drum_euclid-vst2 "$out/drum_euclid-vst2/5.png" 240x96
 
 # A plug-in that answers every vendor call, without saying it has a screen, has none.
 PLAIN_ANSWERS_ALL=1 check junk 1 "screen=none" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/junk"

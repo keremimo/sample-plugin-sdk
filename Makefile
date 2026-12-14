@@ -18,6 +18,7 @@ HEADERS := $(wildcard include/*.h host/include/sample_host/*.h)
 all: $(BUILD)/libsample_host.a $(BUILD)/sample-preview $(BUILD)/sample-companion-helper \
      $(BUILD)/screen-example.so $(BUILD)/screen-example.clap \
      $(BUILD)/octaver.so $(BUILD)/octaver.clap $(BUILD)/pulse.so $(BUILD)/pulse.clap \
+     $(BUILD)/drum_euclid.so $(BUILD)/drum_euclid.clap \
      $(BUILD)/host_tests $(BUILD)/midi_fx_tests $(BUILD)/companion-fixture.so $(BUILD)/plain-vst2.so
 
 $(BUILD)/host/%.o: host/src/%.cpp $(HEADERS)
@@ -42,11 +43,11 @@ $(BUILD)/screen-example.clap: $(BUILD)/screen-example.so
 	cp $< $@
 
 MIDI_FX := $(addprefix examples/midi-fx/,notes.cpp screen.cpp formats.cpp)
-$(BUILD)/octaver.so $(BUILD)/pulse.so: $(BUILD)/%.so: examples/midi-fx/%.cpp $(MIDI_FX) examples/midi-fx/midi_fx.h include/sample_screen.h
+$(BUILD)/octaver.so $(BUILD)/pulse.so $(BUILD)/drum_euclid.so: $(BUILD)/%.so: examples/midi-fx/%.cpp $(MIDI_FX) examples/midi-fx/midi_fx.h include/sample_screen.h
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(SHARED) $(INCLUDES) $< $(MIDI_FX) -o $@
 
-$(BUILD)/octaver.clap $(BUILD)/pulse.clap: $(BUILD)/%.clap: $(BUILD)/%.so
+$(BUILD)/octaver.clap $(BUILD)/pulse.clap $(BUILD)/drum_euclid.clap: $(BUILD)/%.clap: $(BUILD)/%.so
 	cp $< $@
 
 $(BUILD)/midi_fx_tests: tests/midi_fx_tests.cpp

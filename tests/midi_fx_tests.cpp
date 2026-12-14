@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // The MIDI FX examples (examples/midi-fx) as a host runs them, through their CLAP and VST2 entry points: what they say
 // they are, each event at its frame and in time order, an end for every note, the transport's start, stop and jumps,
-// blocks of 1 to 128 frames. Prints "midi fx ok". Usage: midi_fx_tests BUILD_DIR
+// blocks of 1 to 128 frames, and of up to 4096 for Drum Euclid. Prints "midi fx ok". Usage: midi_fx_tests BUILD_DIR
 #include <clap/clap.h>
 
 #include <algorithm>
@@ -37,6 +37,7 @@ struct Plugin {
     Messages block(unsigned frames, const Messages& in, const Transport& transport, int later_at = -1, Transport later = {}) { return process(frames, in, transport, later_at, later); }
     virtual Messages process(unsigned frames, const Messages& in, const Transport& transport, int later_at, Transport later) = 0;
     virtual void set(int index, float value) = 0; // 0..1
+    virtual std::string text(int index, float value) = 0; // what it calls that value, 0..1
     virtual void reset() = 0;                     // CLAP: reset(); VST2: off and on
     bool clap = false;
     double rate = 48000;
@@ -85,6 +86,13 @@ struct Clap final : Plugin {
         v.param_id = info.id; v.note_id = -1; v.port_index = v.channel = v.key = -1;
         v.value = info.min_value + double(value) * (info.max_value - info.min_value);
         values.push_back(v);
+    }
+    std::string text(int index, float value) override {
+        clap_param_info info {};
+        char out[64] {};
+        CHECK(params->get_info(plugin, uint32_t(index), &info));
+        CHECK(params->value_to_text(plugin, info.id, info.min_value + double(value) * (info.max_value - info.min_value), out, sizeof(out)));
+        return out;
     }
     void reset() override { plugin->reset(plugin); }
     static clap_event_transport transport_of(const Transport& t, uint32_t at) {
@@ -204,6 +212,13 @@ struct Vst2 final : Plugin {
     ~Vst2() override { call(72); call(12, 0, 0); call(1); }
     intptr_t call(int32_t op, int32_t index = 0, intptr_t value = 0, void* ptr = nullptr, float opt = 0) { return effect->dispatcher(effect, op, index, value, ptr, opt); }
     void set(int index, float value) override { effect->setParameter(effect, index, value); }
+    std::string text(int index, float value) override {
+        char out[64] {};
+        set(index, value);
+        call(7, index, 0, out);
+        CHECK(std::strlen(out) < 8); // what a host has room for
+        return out;
+    }
     void reset() override { call(72); call(12, 0, 0); call(12, 0, 1); call(71); }
     Messages process(unsigned count, const Messages& in, const Transport& t, int, Transport) override {
         self = this;
@@ -413,7 +428,159 @@ void pulse(const Open& open) {
     }
 }
 
-// Either of them: notes as they come for some seconds, the transport started, stopped and moved. The same events at the
+// Drum Euclid's lane `n` (0 to 2): what it plays and with which pad's key.
+void lane(Plugin& p, int n, int steps, int hits, int turn, int pad = 36, int velocity = 100, int chance = 100) {
+    const float values[6] {(steps - 1) / 15.0f, hits / 16.0f, turn / 15.0f, (pad - 36) / 91.0f, (velocity - 1) / 126.0f, chance / 100.0f};
+    for (int v = 0; v < 6; ++v) p.set(n * 6 + v, values[v]);
+}
+Messages starts_of(const Messages& all, int key) {
+    Messages out = notes_of(all, key);
+    out.erase(std::remove_if(out.begin(), out.end(), [](const Message& m) { return (m.status & 0xf0) != 0x90; }), out.end());
+    return out;
+}
+
+void drum_euclid(const Open& open) {
+    constexpr int64_t step = 6000, bar = 16 * step; // frames of a 1/16 at 120 BPM and 48000
+    using Steps = std::vector<int>;
+    // The steps of a bar that a lane plays.
+    auto plays_on = [&](int steps, int hits, int turn) {
+        auto p = open(48000);
+        lane(*p, 0, steps, hits, turn);
+        lane(*p, 1, 16, 0, 0);
+        lane(*p, 2, 16, 0, 0);
+        const auto out = run(*p, bar, 128, {}, plays(*p, 120));
+        Steps on;
+        for (const auto& m : starts_of(out, 36)) { CHECK(m.at % step == 0); on.push_back(int(m.at / step)); }
+        CHECK(out.size() == on.size() * 2); // no other lane's
+        return on;
+    };
+    CHECK((plays_on(16, 4, 0) == Steps {0, 4, 8, 12} && plays_on(16, 4, 4) == Steps {0, 4, 8, 12} && plays_on(16, 4, 1) == Steps {3, 7, 11, 15}));
+    CHECK((plays_on(8, 3, 0) == Steps {0, 3, 6, 8, 11, 14})); // 3 in 8, twice
+    CHECK((plays_on(5, 2, 0) == Steps {0, 3, 5, 8, 10, 13, 15})); // a lane of its own length
+    CHECK(plays_on(16, 0, 0).empty() && plays_on(1, 0, 0).empty());
+    CHECK(plays_on(8, 16, 0).size() == 16 && plays_on(8, 8, 3).size() == 16 && plays_on(1, 1, 15).size() == 16);
+
+    // As it opens, a bar: A01 on the beats, A02 on the second and fourth, A03 on each 1/8. Half a step each, and the
+    // same in blocks of any size.
+    Messages expected;
+    for (int n = 0; n < 16; ++n) {
+        const bool on[3] {n % 4 == 0, n % 8 == 4, n % 2 == 0};
+        for (int k = 0; k < 3; ++k) if (on[k]) expected.push_back({n * step, 0x90, 36 + k, 100});
+        for (int k = 0; k < 3; ++k) if (on[k]) expected.push_back({n * step + step / 2, 0x80, 36 + k, 0});
+    }
+    for (const unsigned size : {1u, 7u, 64u, 1000u, 4096u}) {
+        auto p = open(48000);
+        CHECK(run(*p, bar, size, {}, plays(*p, 120)) == expected);
+        CHECK(run(*p, bar, size, {}, stopped).empty());
+    }
+    // A pad's values say its name.
+    auto p = open(48000);
+    CHECK(p->text(3, 0) == "A01" && p->text(3, 15 / 91.0f) == "A16" && p->text(3, 16 / 91.0f) == "B01" && p->text(3, 1) == "F12" && p->text(9, 1 / 91.0f) == "A02");
+    CHECK(p->text(0, 1) == "16" && p->text(4, 1) == "127" && p->text(5, 1) == "100 %");
+
+    // CHANCE: some of the steps, the same ones each time from the top and in any block, others in the next lane.
+    Messages first;
+    for (const unsigned size : {64u, 64u, 4096u}) {
+        p = open(48000);
+        lane(*p, 0, 16, 16, 0, 36, 100, 50);
+        lane(*p, 1, 16, 16, 0, 37, 100, 50);
+        lane(*p, 2, 16, 16, 0, 38, 100, 0);
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto out = run(*p, 4 * bar, size, {}, plays(*p, 120));
+            balanced(out, true);
+            if (first.empty()) first = out;
+            CHECK(out == first);
+            run(*p, 100, 100, {}, stopped);
+        }
+    }
+    Steps chosen[2];
+    for (int k = 0; k < 2; ++k) for (const auto& m : starts_of(first, 36 + k)) chosen[k].push_back(int(m.at / step));
+    CHECK(chosen[0].size() > 20 && chosen[0].size() < 44 && chosen[1].size() > 20 && chosen[1].size() < 44 && chosen[0] != chosen[1]);
+    CHECK(starts_of(first, 38).empty());
+
+    // A loop of one bar that comes round inside a block: each step once, none cut short. Then a stop inside a note.
+    for (const unsigned size : {100u, 128u, 4096u}) {
+        p = open(48000);
+        Messages out;
+        int64_t at = 0;
+        for (; at < 4 * bar + 500; at += size)
+            for (auto m : p->block(size, {}, {true, std::fmod(double(at + 50) / 24000, 4), 120})) { m.at += at; out.push_back(m); }
+        const auto beats = starts_of(out, 36);
+        CHECK(beats.size() == 16);
+        for (size_t n = 0; n < beats.size(); ++n) CHECK(beats[n].at == int64_t(n + 1) * 4 * step - 50);
+        for (auto m : p->block(100, {}, {})) { CHECK(m.at == 0); m.at += at; out.push_back(m); }
+        balanced(out, true);
+        CHECK(p->block(100, {}, {}).empty());
+    }
+
+    // Two lanes on one pad: one start on a frame, with its own end.
+    p = open(48000);
+    lane(*p, 1, 16, 8, 0, 36, 60);
+    lane(*p, 2, 16, 0, 0);
+    auto out = run(*p, bar, 64, {}, plays(*p, 120));
+    CHECK(out.size() == 16);
+    for (size_t n = 0; n < out.size() / 2; ++n) {
+        CHECK((out[n * 2] == Message {int64_t(n) * 2 * step, 0x90, 36, n % 2 ? 60 : 100})); // the first lane's, where both play
+        CHECK((out[n * 2 + 1] == Message {int64_t(n) * 2 * step + step / 2, 0x80, 36, 0}));
+    }
+    // One lane's note taken over by the other's after a jump: it lasts as long as any.
+    p = open(48000);
+    lane(*p, 0, 16, 1, 0);
+    lane(*p, 1, 16, 1, 15); // on the second step
+    lane(*p, 2, 16, 0, 0);
+    run(*p, 1000, 100, {}, plays(*p, 120));
+    out = run(*p, step, 100, {}, plays(*p, 120, 0.24));
+    CHECK((out == Messages {{240, 0x80, 36, 0}, {240, 0x90, 36, 100}, {240 + step / 2, 0x80, 36, 0}}));
+
+    // Its values turned while a note sounds: that note ends on its own key, at its time.
+    for (int value = 0; value < 6; ++value) {
+        p = open(48000);
+        lane(*p, 1, 16, 0, 0);
+        lane(*p, 2, 16, 0, 0);
+        out = p->block(1000, {}, {true, 0, 120});
+        CHECK((out == Messages {{0, 0x90, 36, 100}}));
+        p->set(value, value == 2 || value == 3 ? 1.0f : 0.0f);
+        CHECK((p->block(3000, {}, {true, 1000 / 24000.0, 120}) == Messages {{2000, 0x80, 36, 0}}));
+    }
+    // A note played by hand on a lane's pad goes on as it came, and has the pad until it ends.
+    p = open(48000);
+    out = run(*p, bar, 128, {{1000, 0x90, 36, 70}, {7 * step, 0x80, 36, 0}}, plays(*p, 120));
+    balanced(out, true);
+    const auto hand = notes_of(out, 36);
+    CHECK((hand.size() == 8 && hand[1] == Message {1000, 0x80, 36, 0} && hand[2] == Message {1000, 0x90, 36, 70} && hand[3] == Message {7 * step, 0x80, 36, 0}));
+
+    // All of it at once, at random: blocks of 1 to 4096 frames, notes by hand on its pads, values, tempo, jumps, stops
+    // and resets. Each start has its end.
+    std::mt19937 random(11);
+    for (int go = 0; go < 20; ++go) {
+        p = open(go % 2 ? 44100 : 48000);
+        out.clear();
+        bool held[128] {};
+        Transport t;
+        int64_t at = 0;
+        for (int n = 0; n < 1500; ++n) {
+            const unsigned size = random() % 3 ? 1 + random() % 4096 : 1 + random() % 64;
+            if (random() % 12 == 0) t.playing = !t.playing;
+            if (random() % 12 == 0) t.beats = (random() % 1000) / 37.0 - 4; // before the top too
+            if (random() % 12 == 0) t.tempo = 20 + random() % 980;
+            if (random() % 40 == 0) { p->reset(); std::fill(std::begin(held), std::end(held), false); } // it ends those too
+            if (random() % 2 == 0) p->set(int(random() % 18), (random() % 101) / 100.0f);
+            if (random() % 4 == 0) p->set(int(random() % 3) * 6 + 3, (random() % 4) / 91.0f); // often on one pad
+            Messages in;
+            if (random() % 4 == 0) { const int key = 36 + int(random() % 4); in.push_back({random() % size, held[key] ? 0x80 : 0x90, key, held[key] ? 0 : 90}); held[key] = !held[key]; }
+            for (auto m : p->block(size, in, t)) { m.at += at; out.push_back(m); }
+            at += size;
+            if (t.playing) t.beats += size * t.tempo / 60 / p->rate;
+        }
+        Messages ends;
+        for (int key = 0; key < 128; ++key) if (held[key]) ends.push_back({0, 0x80, key, 0});
+        for (auto m : p->block(64, ends, {})) { m.at += at; out.push_back(m); }
+        CHECK(out.size() > 1000);
+        balanced(out, true);
+    }
+}
+
+// Each of them: notes as they come for some seconds, the transport started, stopped and moved. The same events at the
 // same frames whatever the block's size; every note ended.
 void any(const Open& open) {
     Messages first;
@@ -460,7 +627,7 @@ void any(const Open& open) {
     }
 }
 
-void clap_says(void* library, const char* id) {
+void clap_says(void* library, const char* id, int values) {
     Clap p(library, 48000);
     CHECK(!std::strcmp(p.descriptor->id, id));
     bool note_effect = false, other = false;
@@ -478,7 +645,7 @@ void clap_says(void* library, const char* id) {
     auto* audio = static_cast<const clap_plugin_audio_ports*>(p.plugin->get_extension(p.plugin, CLAP_EXT_AUDIO_PORTS));
     CHECK(!audio || (audio->count(p.plugin, true) == 0 && audio->count(p.plugin, false) == 0));
     // Its values, saved and read back.
-    CHECK(p.params->count(p.plugin) == 2);
+    CHECK(p.params->count(p.plugin) == uint32_t(values));
     p.set(1, 1.0f);
     p.block(16, {}, {});
     double set = 0, read = 0;
@@ -540,7 +707,7 @@ void clap_says(void* library, const char* id) {
 
 // Its values through streams that move a few bytes at a time, as CLAP lets a host do, and through ones that end early
 // (0) or fail (-1): those are refused, and the plug-in keeps its values.
-void clap_state(void* library) {
+void clap_state(void* library, int count = 0) {
     struct Stream {
         std::vector<uint8_t> bytes;
         uint64_t step = 3;
@@ -593,11 +760,30 @@ void clap_state(void* library) {
     }
     clap_istream from {&whole, load};
     CHECK(state->load(q.plugin, &from) && values(q) == set);
+    if (count) CHECK(whole.bytes.size() == size_t(count) * 4); // a MIDI FX example's: each value, no more
 }
 
-void vst2_says(void* library, int32_t id) {
+// What Octaver saved before the examples could have more than two values: Octave down, Level 35.
+void octaver_state(void* library) {
+    static const uint8_t saved[8] {0, 0, 0, 0, 0, 0, 0x0c, 0x42};
+    Clap p(library, 48000);
+    size_t at = 0;
+    clap_istream from {&at, [](const clap_istream* s, void* data, uint64_t size) {
+        size_t& at = *static_cast<size_t*>(s->ctx);
+        size = std::min<uint64_t>(size, sizeof(saved) - at);
+        std::memcpy(data, saved + at, size);
+        at += size;
+        return int64_t(size);
+    }};
+    auto* state = static_cast<const clap_plugin_state*>(p.plugin->get_extension(p.plugin, CLAP_EXT_STATE));
+    double octave = -1, level = -1;
+    CHECK(state && state->load(p.plugin, &from));
+    CHECK(p.params->get_value(p.plugin, 0, &octave) && octave == 0 && p.params->get_value(p.plugin, 1, &level) && level == 35);
+}
+
+void vst2_says(void* library, int32_t id, int values) {
     Vst2 p(library, 48000);
-    CHECK(p.effect->magic == 0x56737450 && p.effect->uniqueID == id && p.effect->numParams == 2);
+    CHECK(p.effect->magic == 0x56737450 && p.effect->uniqueID == id && p.effect->numParams == values);
     CHECK(p.effect->flags == 1 << 4); // can replace; no synth, no editor
     CHECK(p.effect->numInputs == 0 && p.effect->numOutputs == 0);
     for (const char* yes : {"sendVstEvents", "sendVstMidiEvent", "receiveVstEvents", "receiveVstMidiEvent", "sampleScreen"}) CHECK(p.call(51, 0, 0, const_cast<char*>(yes)) == 1);
@@ -616,21 +802,23 @@ void vst2_says(void* library, int32_t id) {
 
 int main(int argc, char** argv) {
     const std::string folder = argc > 1 ? argv[1] : "build";
-    struct { const char* name; const char* id; int32_t unique; void (*test)(const Open&); } const examples[] {
-        {"octaver", "sample-plugin-sdk.octaver", 0x53704f63, octaver}, // 'SpOc'
-        {"pulse", "sample-plugin-sdk.pulse", 0x5370506c, pulse},       // 'SpPl'
+    struct { const char* name; const char* id; int32_t unique; int values; void (*test)(const Open&); } const examples[] {
+        {"octaver", "sample-plugin-sdk.octaver", 0x53704f63, 2, octaver}, // 'SpOc'
+        {"pulse", "sample-plugin-sdk.pulse", 0x5370506c, 2, pulse},       // 'SpPl'
+        {"drum_euclid", "sample-plugin-sdk.drum-euclid", 0x53704445, 18, drum_euclid}, // 'SpDE'
     };
     for (const auto& e : examples) {
         for (const bool clap : {true, false}) {
             where = std::string(e.name) + (clap ? ".clap" : ".so");
             void* library = dlopen((folder + "/" + where).c_str(), RTLD_NOW | RTLD_LOCAL);
             if (!library) { std::fprintf(stderr, "%s\n", dlerror()); ++failures; continue; }
-            if (clap) { clap_says(library, e.id); clap_state(library); }
-            else vst2_says(library, e.unique);
+            if (clap) { clap_says(library, e.id, e.values); clap_state(library, e.values); }
+            else vst2_says(library, e.unique, e.values);
             const Open open = [=](double rate) -> std::unique_ptr<Plugin> {
                 if (clap) return std::make_unique<Clap>(library, rate);
                 return std::make_unique<Vst2>(library, rate);
             };
+            if (clap && e.test == octaver) octaver_state(library);
             e.test(open);
             any(open);
         }

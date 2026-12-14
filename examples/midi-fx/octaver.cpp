@@ -11,7 +11,6 @@
 
 namespace {
 void octave_text(float v, char* out, size_t size) { std::snprintf(out, size, "%s", v > 0 ? "Up" : "Down"); }
-void level_text(float v, char* out, size_t size) { std::snprintf(out, size, "%d %%", int(std::lround(v))); }
 
 struct Octaver final : Effect {
     std::atomic<uint64_t> lit[4] {}; // Notes::keys(), for the screen
@@ -57,6 +56,6 @@ struct Octaver final : Effect {
 };
 } // namespace
 
-const Info info {"Octaver", "sample-plugin-sdk.octaver", ('S' << 24) | ('p' << 16) | ('O' << 8) | 'c', "A MIDI FX: each note with a second one an octave away",
-                 {{"Octave", "OCTAVE", 0, 1, 1, true, octave_text}, {"Level", "LEVEL", 0, 100, 70, false, level_text}}};
+const Info info {"Octaver", "sample-plugin-sdk.octaver", ('S' << 24) | ('p' << 16) | ('O' << 8) | 'c', "A MIDI FX: each note with a second one an octave away", 2,
+                 {{"Octave", "OCTAVE", 0, 1, 1, true, octave_text}, {"Level", "LEVEL", 0, 100, 70, false, percent_text}}};
 Effect* make_effect() { return new Octaver; }

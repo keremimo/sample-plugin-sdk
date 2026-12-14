@@ -10,7 +10,7 @@ standard calls of its format: there is nothing of this SDK in it but its
 
 - CLAP and 64-bit VST2, built for aarch64 Linux.
 - It plays its own track only. MIDI channels do not choose a track.
-- Two examples, each one source for both formats:
+- Three examples, each one source for both formats:
   [examples/midi-fx](../examples/midi-fx/).
 
 ## The rules
@@ -122,6 +122,32 @@ its audio latency covers, notes of the plug-in's own go out less early than the
 clip's, and do not line up with them exactly. An answer in the same block to a
 note that came in keeps its place by it.
 
+## On a kit
+
+A track that plays a drum kit has its pads on notes 36 to 127: 16 pads a bank,
+six banks.
+
+| Notes | Pads |
+|---|---|
+| 36 to 51 | A01 to A16 |
+| 52 to 67 | B01 to B16 |
+| 68 to 83 | C01 to C16 |
+| 84 to 99 | D01 to D16 |
+| 100 to 115 | E01 to E16 |
+| 116 to 127 | F01 to F12 |
+
+- **The plug-in gets the pad, the velocity and the time.** A hit can also have
+  a pitch or a slice of the pad's sample. The plug-in does not see those.
+- **A note sent on** with the same key, on the frame it came in, keeps its
+  pitch and slice. With a latency the plug-in reports, that frame is later by
+  the latency.
+- **A note the plug-in makes** plays the pad as it is set.
+- **A changed key** is another pad, not another pitch.
+- **A note's end** does what the pad's play mode says: a one-shot plays on,
+  another pad is released. Send it in both cases.
+
+Name a value that picks a pad by its pad, as Drum Euclid does: `A01`, not `C2`.
+
 ## Two things that do not work
 
 - **A MIDI port of your own.** Notes a plug-in sends through a port it opens
@@ -147,19 +173,24 @@ shows in atomics, and ask for a draw when it changes.
   down. **Octave**, **Level**.
 - **Pulse** plays its own note on each 1/8 while the transport plays. **Note**,
   **Gate**.
+- **Drum Euclid** plays a kit: three lanes of 1 to 16 steps, each with its hits
+  as even as they can be. **Steps**, **Hits**, **Turn**, **Pad**,
+  **Velocity**, **Chance**. K1 to K3 turn the first three of a lane, with SHIFT
+  the other three. The wheel and Minus / Plus pick the lane.
 
 | File | |
 |------|-|
-| `octaver.cpp`, `pulse.cpp` | each example: its notes and its picture |
-| `notes.cpp` | what the plug-in has sounding, so that each note is ended |
+| `octaver.cpp`, `pulse.cpp`, `drum_euclid.cpp` | each example: its notes and its picture |
+| `notes.cpp` | what the plug-in has sounding, so that each note is ended; the transport as steps |
 | `formats.cpp` | CLAP and VST2 |
 | `screen.cpp` | the screen: title, picture, knobs |
 | `midi_fx.h` | what they share |
 
 ```sh
 cd examples/midi-fx
-make                # octaver and pulse, .clap and .so, for the machine it runs on
+make                # all three, .clap and .so, for the machine it runs on
 ```
 
-`make test` runs both through their two formats, in blocks of 1 to 128 frames:
+`make test` runs all three through their two formats, in blocks of 1 to 128
+frames, and Drum Euclid in blocks of up to 4096:
 [tests/midi_fx_tests.cpp](../tests/midi_fx_tests.cpp).

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 //
-// What the two MIDI FX examples, Octaver (octaver.cpp) and Pulse (pulse.cpp), have in common. MIT licensed: copy any of
-// it. docs/midi-fx.md has the rules they keep to.
+// What the three MIDI FX examples, Octaver (octaver.cpp), Pulse (pulse.cpp) and Drum Euclid (drum_euclid.cpp), have in
+// common. MIT licensed: copy any of it. docs/midi-fx.md has the rules they keep to.
 //
 //   - Event, Out: a note or another message in a block, and where the plug-in sends its own;
 //   - Notes: what the plug-in has sounding, so that each note it starts is ended;
+//   - Steps: the host's transport as steps of one length, for a plug-in that plays by itself;
 //   - Effect: what an example is to its formats (formats.cpp: CLAP and VST2) and to its screen (screen.cpp).
 //
 // All of it but the values and the screen belongs to the audio thread. Nothing here allocates or locks.
@@ -50,6 +51,9 @@ public:
     void end_own(Out& out, uint32_t at) {
         for (unsigned n = count; n-- > 0;) if (notes[n].own) end(out, at, n);
     }
+    void end_own(Out& out, uint32_t at, int key) { // the one on that key alone
+        for (unsigned n = count; n-- > 0;) if (notes[n].own && notes[n].key == key) end(out, at, n);
+    }
     // All of them at the next block's start: reset() has nowhere to send them.
     void reset() { for (unsigned n = 0; n < count; ++n) notes[n].owed = true; }
     // For the screen, a bit a key: those that came in [0, 1] and the plug-in's own [2, 3].
@@ -81,6 +85,36 @@ struct Transport {
     double beats = 0, tempo = 120; // quarter notes from the song's top; BPM
 };
 
+// The transport as steps of one length: each comes once, at its frame, also where the tempo changes or the place jumps.
+// In a block: transport(), then for each step with next_frame() before `until` its notes and took(), then ran(until).
+class Steps {
+public:
+    explicit Steps(double beats) : length(beats) {}
+    const double length; // in quarter notes
+    bool playing = false;
+    int64_t next = 0; // the step to play next, from the song's top. Counted, not worked out each block: none is played twice or left out
+    double place() const { return double(next) * length; } // the next step's, in quarter notes
+    // The first frame at or after a place, and not before what has run. The hundredth: a place worked out a hair past a
+    // frame is that frame's.
+    double frame_of(double place) const { return std::max(double(done), base + std::ceil((place - beats) / per_frame - 0.01)); }
+    double next_frame() const { return frame_of(place()); }
+    // The transport from a frame on. Returns how far a locate or a loop moved the place: the place a note ends at moves
+    // with it, so that the note lasts as long as it would have.
+    double transport(uint32_t at, const Transport& t, double rate);
+    void took() { last_beats = place(); ++next; }
+    void ran(uint32_t until) { done = until; }
+    void end_block(uint32_t frames) {
+        beats += (frames - base) * per_frame;
+        base = done = 0;
+    }
+
+private:
+    int64_t step_from(double place) const { return int64_t(std::ceil((place - 0.01 * per_frame) / length)); } // the first at or after it
+    uint32_t base = 0, done = 0;       // the transport was last heard at frame `base`; the frames before `done` have run
+    double beats = 0, per_frame = 0;   // the place at `base`, and how far a frame moves it
+    double last_beats = 0, from_beats = 0; // the last step's place; where the last block began
+};
+
 struct Param {
     const char* name;
     const char* label; // on the screen, in capitals
@@ -88,14 +122,15 @@ struct Param {
     bool stepped; // whole numbers only
     void (*text)(float value, char* out, size_t size); // 7 characters at most: VST2's limit
 };
-constexpr int param_count = 2;
+constexpr int param_most = 18; // the most an example has
 
 struct Info {
     const char* name;
     const char* clap_id;
     int32_t vst2_id;
     const char* description;
-    Param params[param_count];
+    int count; // of its params
+    Param params[param_most];
 };
 extern const Info info; // the example's
 
@@ -116,7 +151,10 @@ struct Effect {
 
     // --- The screen's thread ---
     bool draw(const sample_screen_frame_t* frame); // screen.cpp
-    bool input(const sample_screen_input_t* in, bool& changed); // `changed`: a value moved
+    virtual bool input(const sample_screen_input_t* in, bool& changed); // `changed`: the value in hand moved
+    void controls(uint32_t ids[3]) const; // the knobs as the host asks for them
+    virtual void knobs(int out[3], bool shift) const { (void) shift; out[0] = 0; out[1] = 1; out[2] = -1; } // the parameter each turns; -1: none
+    virtual void heading(char* out, size_t size) const { info.params[focus].text(value(focus), out, size); } // at the top right
     virtual std::array<uint64_t, 4> picture_state() const = 0;  // what the picture shows; any thread
     virtual void picture(Canvas& g, int x, int y, int w, int h, uint32_t colour) const = 0;
 
@@ -126,26 +164,28 @@ struct Effect {
         v = std::clamp(v, p.min, p.max);
         values[n].store(p.stepped ? std::round(v) : v, std::memory_order_relaxed);
     }
-    Effect() { for (int n = 0; n < param_count; ++n) set(n, info.params[n].initial); }
+    Effect() { for (int n = 0; n < info.count; ++n) set(n, info.params[n].initial); }
 
-    std::atomic<float> values[param_count];
+    std::atomic<float> values[param_most] {};
     double rate = 48000;
     Notes notes;
-    int focus = 0; // the knob in hand
+    int focus = 0; // the knob in hand, which the wheel turns; -1: none, and the screen shows the values as numbers
 
 private:
     std::array<uint64_t, 4> asked {}; // the picture at the last ask
     uint32_t since_asked = 0;
+    bool shift = false; // held, as the last frame said
     struct Drawn {
         std::array<uint64_t, 4> picture {};
-        float values[param_count] {};
-        int16_t pots[param_count] {};
-        uint8_t live[param_count] {};
+        float values[param_most] {};
+        int knobs[3] {};
+        int16_t pots[3] {};
+        uint8_t live[3] {};
         uint32_t colour = 0;
         int focus = -1;
         bool operator==(const Drawn& o) const {
-            return picture == o.picture && std::equal(values, values + param_count, o.values) && std::equal(pots, pots + param_count, o.pots)
-                && std::equal(live, live + param_count, o.live) && colour == o.colour && focus == o.focus;
+            return picture == o.picture && std::equal(values, values + param_most, o.values) && std::equal(knobs, knobs + 3, o.knobs)
+                && std::equal(pots, pots + 3, o.pots) && std::equal(live, live + 3, o.live) && colour == o.colour && focus == o.focus;
         }
     } drawn;
 };
@@ -153,6 +193,7 @@ Effect* make_effect(); // the example's
 
 // "C4", "F#3": key 60 is C4.
 void key_text(float key, char* out, size_t size);
+void percent_text(float value, char* out, size_t size); // "70 %"
 
 // --- Drawing (screen.cpp), as examples/screen-example does it: pixels are 0x00RRGGBB ---
 

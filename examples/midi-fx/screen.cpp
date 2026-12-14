@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 //
 // The examples' screen (include/sample_screen.h, docs/screens.md): the page or the strip of a chain's slot at the size
-// the host gives, with the example's name, the value of the knob in hand, its picture and its two knobs. K1 and K2 turn
-// them; Minus / Plus pick one, the wheel turns it, Push puts it back to its default. As examples/screen-example, which
-// explains more.
+// the host gives, with the example's name, its picture and its knobs. Octaver and Pulse have two, on K1 and K2; Minus /
+// Plus pick one, the wheel turns it, Push puts it back to its default. Drum Euclid has three at a time, shown as numbers,
+// and its own use of the wheel (drum_euclid.cpp). As examples/screen-example, which explains more.
 #include "midi_fx.h"
 
 #include <cstdio>
@@ -65,6 +65,7 @@ void key_text(float key, char* out, size_t size) {
     const int k = int(key);
     std::snprintf(out, size, "%s%d", names[k % 12], k / 12 - 1);
 }
+void percent_text(float value, char* out, size_t size) { std::snprintf(out, size, "%d %%", int(std::lround(value))); }
 
 namespace {
 // A knob: its track, its value's arc in the track's colour, a pointer; the knob in hand underlined; where the pot sits
@@ -84,13 +85,30 @@ void knob(Canvas& g, float cx, float cy, float r, float v, uint32_t colour, bool
     if (focused) g.fill(int(cx) - text_width(label) / 2, int(cy + r + 24), text_width(label), 2, colour);
 }
 
+// A value as a number: its label, the number and a bar, with the same mark where the pot sits. 40 pixels tall.
+void number(Canvas& g, int cx, int y, int w, float v, const char* shown, uint32_t colour, int16_t pot, bool live, const char* label) {
+    const int x = cx - w / 2;
+    g.print(cx - text_width(label) / 2, y, label, dim);
+    g.print(cx - text_width(shown) / 2, y + 18, shown, text);
+    g.fill(x, y + 37, w, 3, frame_line);
+    g.fill(x, y + 37, int(float(w) * v), 3, colour);
+    if (pot >= 0 && !live) {
+        const float px = std::round(float(x) + float(w) * (pot / 127.0f)), py = float(y) + 38;
+        g.disc(px, py, 4, text);
+        g.disc(px, py, 2, bg);
+    }
+}
+
 float share(int n, float v) { return (v - info.params[n].min) / (info.params[n].max - info.params[n].min); }
 } // namespace
 
 bool Effect::draw(const sample_screen_frame_t* frame) {
     Drawn now;
     now.picture = picture_state();
-    for (int n = 0; n < param_count; ++n) { now.values[n] = value(n); now.pots[n] = frame->pots[n]; now.live[n] = frame->pots_live[n]; }
+    shift = frame->shift != 0;
+    knobs(now.knobs, shift);
+    for (int n = 0; n < info.count; ++n) now.values[n] = value(n);
+    for (int k = 0; k < 3; ++k) if (now.knobs[k] >= 0) { now.pots[k] = frame->pots[k]; now.live[k] = frame->pots_live[k]; }
     now.colour = frame->colour & 0xffffffu;
     now.focus = focus;
     if (!frame->redraw_all && now == drawn) return false;
@@ -103,18 +121,35 @@ bool Effect::draw(const sample_screen_frame_t* frame) {
     std::snprintf(shown, sizeof(shown), "%s", info.name);
     capitals(shown);
     g.print(10, 8, shown, text);
-    info.params[focus].text(now.values[focus], shown, sizeof(shown));
+    heading(shown, sizeof(shown));
     capitals(shown);
     g.print(g.w - 10 - text_width(shown), 8, shown, now.colour);
     // The knobs sit on the area's bottom; the picture takes what is left above them, and is left out when too little is.
     const bool strip = frame->area == SAMPLE_SCREEN_STRIP;
     const float r = strip ? 14 : 18, ky = float(g.h) - (strip ? 48 : 58);
-    const int room = int(ky - r) - 10 - 32;
-    if (room >= 12) picture(g, 10, 32, g.w - 20, room, now.colour);
-    const float gap = std::min(102.0f, float(g.w) / 3.0f); // K1 and K2, where the pots are; K3 has nothing
-    for (int n = 0; n < param_count; ++n)
-        knob(g, float(g.w) / 2 + gap * float(n - 1), ky, r, share(n, now.values[n]), now.colour, n == focus, now.pots[n], now.live[n] != 0, info.params[n].label);
+    const bool numbers = focus < 0;
+    const int ny = g.h - 48, room = numbers ? ny - 6 - 28 : int(ky - r) - 10 - 32;
+    if (numbers) picture(g, 0, 28, g.w, room, now.colour);
+    else if (room >= 12) picture(g, 10, 32, g.w - 20, room, now.colour);
+    const float gap = std::min(102.0f, float(g.w) / 3.0f); // K1 to K3, where the pots are
+    for (int k = 0; k < 3; ++k) {
+        const int n = now.knobs[k];
+        if (n < 0) continue;
+        const float cx = float(g.w) / 2 + gap * float(k - 1), v = share(n, now.values[n]);
+        if (numbers) {
+            info.params[n].text(now.values[n], shown, sizeof(shown));
+            number(g, int(cx), ny, int(gap) - 20, v, shown, now.colour, now.pots[k], now.live[k] != 0, info.params[n].label);
+        } else {
+            knob(g, cx, ky, r, v, now.colour, n == focus, now.pots[k], now.live[k] != 0, info.params[n].label);
+        }
+    }
     return true;
+}
+
+void Effect::controls(uint32_t ids[3]) const {
+    int turns[3];
+    knobs(turns, shift);
+    for (int k = 0; k < 3; ++k) ids[k] = turns[k] < 0 ? SAMPLE_SCREEN_NO_CONTROL : uint32_t(turns[k]); // both formats' ID is the index
 }
 
 bool Effect::input(const sample_screen_input_t* in, bool& changed) {
@@ -122,7 +157,7 @@ bool Effect::input(const sample_screen_input_t* in, bool& changed) {
     changed = in->kind == SAMPLE_SCREEN_WHEEL || in->kind == SAMPLE_SCREEN_PUSH;
     if (in->kind == SAMPLE_SCREEN_WHEEL) set(focus, value(focus) + float(in->value)); // a step, or one per cent
     else if (in->kind == SAMPLE_SCREEN_PUSH) set(focus, p.initial);
-    else if (in->kind == SAMPLE_SCREEN_STEP) focus = std::clamp(focus + in->value, 0, param_count - 1);
+    else if (in->kind == SAMPLE_SCREEN_STEP) focus = std::clamp(focus + in->value, 0, info.count - 1);
     else return false;
     return true;
 }
