@@ -1,0 +1,153 @@
+# MIDI FX
+
+<!-- SPDX-License-Identifier: MIT -->
+
+A MIDI FX is a plug-in that gets a track's notes before the track's sound
+does, and sends on the notes to play. It can change notes, add notes, or play
+notes of its own with none coming in (a sequencer, a generator). It uses the
+standard calls of its format: there is nothing of this SDK in it but its
+[screen](screens.md), and that is optional.
+
+- CLAP and 64-bit VST2, built for aarch64 Linux.
+- It plays its own track only. MIDI channels do not choose a track.
+- Two examples, each one source for both formats:
+  [examples/midi-fx](../examples/midi-fx/).
+
+## The rules
+
+1. **Say that it is one.** CLAP: the `note-effect` feature, and a note output
+   port. VST2: answer 1 to `effCanDo("sendVstMidiEvent")`, and do not set the
+   synth flag.
+2. **Send notes to the host**, each at its frame in the block and in time
+   order.
+3. **End every note you start**, also when the transport stops or jumps, after
+   a reset, and on All Notes Off and All Sound Off.
+4. **Pass on what you do not use.** A note that came in is heard only if the
+   plug-in sends it.
+5. **Audio ports are not needed.** The audio input is silence and the output is
+   ignored. A VST2 plug-in still has `processReplacing`.
+
+A host offers a MIDI FX among its MIDI FX by rule 1. One that does not say so
+may still be picked by hand, from the list of all plug-ins.
+
+### A plug-in that also has a sound
+
+Put two descriptors in the CLAP bundle, each with its own id: an instrument and
+a note effect. The host then lists each where it belongs, and no output switch
+is needed.
+
+```cpp
+const char* const synth_features[] {CLAP_PLUGIN_FEATURE_INSTRUMENT, nullptr};
+const char* const notes_features[] {CLAP_PLUGIN_FEATURE_NOTE_EFFECT, nullptr};
+// get_plugin_count() returns 2; create_plugin() makes the one whose id it is given
+```
+
+A VST2 library holds one plug-in: build a second library, with its own unique
+ID and without the synth flag.
+
+## Notes out
+
+**CLAP.** Push events to `out_events` in `process()`. Raw MIDI notes
+(`CLAP_EVENT_MIDI`) count too.
+
+```cpp
+clap_event_note note {};
+note.header = {sizeof(note), frame, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0};
+note.note_id = -1; note.port_index = 0; note.channel = 0; note.key = 60;
+note.velocity = 0.8;
+process->out_events->try_push(process->out_events, &note.header);
+```
+
+Let the note input port take both `CLAP_NOTE_DIALECT_CLAP` and
+`CLAP_NOTE_DIALECT_MIDI`. With CLAP notes alone the plug-in gets no controllers
+and no key pressure.
+
+**VST2.** Call the host with `audioMasterProcessEvents` (8) and a list of MIDI
+events, from `processReplacing`.
+
+```cpp
+VstMidiEvent on {};   // 32 bytes; the structs are in examples/midi-fx/formats.cpp
+on.type = 1; on.byteSize = sizeof(on); on.deltaFrames = frame;
+on.midiData[0] = 0x90; on.midiData[1] = 60; on.midiData[2] = 100;
+VstEvents list {};
+list.numEvents = 1; list.events[0] = (VstEvent*) &on;
+audioMaster(effect, 8, 0, 0, &list, 0);
+```
+
+Keep the events that came with `effProcessEvents` until `processReplacing`:
+only there are the block's length and the transport known. Send the whole block's
+events as one list in time order, from the thread that called
+`processReplacing`. What another thread sends is not played.
+
+## What the host does with them
+
+| | |
+|---|---|
+| Events | Notes and key pressure are played. Controllers, bend and program changes sent by the plug-in are ignored; those of the track reach the instrument without it. |
+| How many | 512 events a block. Over that, ends are kept first and starts are left out. |
+| Frames | A frame outside the block is moved to its nearest end. |
+| A key | It has one note. A second start on it ends the first. |
+| Ends | CLAP: matched by key, note id and channel; -1 is any. VST2: by key alone. |
+| No notes out | The track is silent. That is right for a filter or a gate, and wrong for a plug-in that forgets rule 4. |
+| Sample rate | The device's, with no converter. Read it in `activate()` or `effSetSampleRate`; do not assume 44.1 kHz. |
+| Blocks | Any length up to the announced one. It is run in every block, with or without notes in. |
+| Bypass | It is not run, and the host ends its notes. When it is back, All Sound Off (120) and All Notes Off (123) come first. |
+| Plug-in stopped or removed | The host ends its notes. |
+
+## Notes of its own
+
+A plug-in may start a note at any time: with no note in, and with the transport
+stopped. Pulse follows the transport; a drone or a free-running sequencer need
+not.
+
+To follow it, read the place and the tempo in every block:
+
+- CLAP: `process->transport`, and `CLAP_EVENT_TRANSPORT` in `in_events` for a
+  change inside the block.
+- VST2: `audioMasterGetTime` (7) in `processReplacing`.
+
+Count the steps you have played, and start again from the place when it is not
+where the last block ended. Working out each block's steps from the place alone
+plays a step twice, or leaves one out, when a step falls between two blocks.
+
+## Two things that do not work
+
+- **A MIDI port of your own.** Notes a plug-in sends through a port it opens
+  itself (ALSA, for example) do not reach the slot, so the track does not play
+  them. Send them to the host as above.
+- **A late answer to MIDI input.** The host does not send a note that came by
+  MIDI back out. It sees which notes answer it only while that note is held, or
+  until the next note comes in. An answer some blocks later may go out to the
+  device that sent the note. Answer in the same block.
+
+## Its screen
+
+A MIDI FX draws its strip and its page through
+[sample_screen.h](screens.md), as any plug-in does. The frame says nothing
+about notes: the plug-in has them from its own processing. Keep what the screen
+shows in atomics, and ask for a draw when it changes.
+
+## The examples
+
+[examples/midi-fx](../examples/midi-fx/):
+
+- **Octaver** changes notes: each one goes on with a second one an octave up or
+  down. **Octave**, **Level**.
+- **Pulse** plays its own note on each 1/8 while the transport plays. **Note**,
+  **Gate**.
+
+| File | |
+|------|-|
+| `octaver.cpp`, `pulse.cpp` | each example: its notes and its picture |
+| `notes.cpp` | what the plug-in has sounding, so that each note is ended |
+| `formats.cpp` | CLAP and VST2 |
+| `screen.cpp` | the screen: title, picture, knobs |
+| `midi_fx.h` | what they share |
+
+```sh
+cd examples/midi-fx
+make                # octaver and pulse, .clap and .so, for the machine it runs on
+```
+
+`make test` runs both through their two formats, in blocks of 1 to 128 frames:
+[tests/midi_fx_tests.cpp](../tests/midi_fx_tests.cpp).

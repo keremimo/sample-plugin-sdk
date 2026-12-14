@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-# The SDK's tests through sample-preview: Screen Example as CLAP and VST2, and a companion screen on Plain Test in each
-# of the fixture's ways (tests/companion_fixture.cpp). Prints "run ok". Usage: sh tests/run.sh BUILD_DIR
+# The SDK's tests through sample-preview: the examples' screens as CLAP and VST2, and a companion screen on Plain Test in
+# each of the fixture's ways (tests/companion_fixture.cpp). Prints "run ok". Usage: sh tests/run.sh BUILD_DIR
 set -u
 B=${1:-build}
 failed=0
@@ -48,6 +48,14 @@ size_check page218 "$out/clap/0.png" 320x218
 size_check strip144 "$out/clap/5.png" 320x144
 check toonarrow 1 "error=size 200x160" -- "$B/sample-preview" "$B/screen-example.clap" "$out/x1" size:200x160
 check tooshort 1 "error=size 320x80" -- "$B/sample-preview" "$B/screen-example.clap" "$out/x2" strip size:320x80
+
+# The MIDI FX examples draw theirs the same way, in both formats: two values on K1 and K2, nothing on K3.
+for fx in octaver pulse; do
+    check "$fx" 0 "screen=own" "controls=0,1,-1" "written=6" -- "$B/sample-preview" "$B/$fx.clap" "$out/$fx" plus wheel:5 push k1:64 strip
+    check "$fx-vst2" 0 "screen=own" "controls=0,1,-1" "written=4" -- "$B/sample-preview" "$B/$fx.so" "$out/$fx-vst2" size:240x160 strip size:240x96
+    size_check "$fx" "$out/$fx/5.png" 320x144
+    size_check "$fx-vst2" "$out/$fx-vst2/3.png" 240x96
+done
 
 # A plug-in that answers every vendor call, without saying it has a screen, has none.
 PLAIN_ANSWERS_ALL=1 check junk 1 "screen=none" -- "$B/sample-preview" "$B/plain-vst2.so" "$out/junk"

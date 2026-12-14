@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+// The MIDI FX examples (examples/midi-fx) as a host runs them, through their CLAP and VST2 entry points: what they say
+// they are, each event at its frame and in time order, an end for every note, the transport's start, stop and jumps,
+// blocks of 1 to 128 frames. Prints "midi fx ok". Usage: midi_fx_tests BUILD_DIR
+#include <clap/clap.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <dlfcn.h>
+#include <functional>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+int failures = 0;
+std::string where; // the plug-in and format being tried
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s:%d: %s: CHECK(%s)\n", __FILE__, __LINE__, where.c_str(), #x); ++failures; } } while (0)
+
+// A MIDI message at a frame: what goes in and, with the frame counted from the run's start, what came out.
+struct Message {
+    int64_t at; int status, data1, data2;
+    int32_t id = -1; // a CLAP note's
+    bool operator==(const Message& o) const { return at == o.at && status == o.status && data1 == o.data1 && data2 == o.data2; }
+};
+using Messages = std::vector<Message>;
+struct Transport { bool playing = false; double beats = 0, tempo = 120; };
+
+struct Plugin {
+    virtual ~Plugin() = default;
+    // A block; what came out, its frames from the block's start. `later`: the transport again, at that frame (CLAP).
+    Messages block(unsigned frames, const Messages& in, const Transport& transport, int later_at = -1, Transport later = {}) { return process(frames, in, transport, later_at, later); }
+    virtual Messages process(unsigned frames, const Messages& in, const Transport& transport, int later_at, Transport later) = 0;
+    virtual void set(int index, float value) = 0; // 0..1
+    virtual void reset() = 0;                     // CLAP: reset(); VST2: off and on
+    bool clap = false;
+    double rate = 48000;
+};
+
+struct Clap final : Plugin {
+    const clap_plugin_entry* entry = nullptr;
+    const clap_plugin_descriptor* descriptor = nullptr;
+    const clap_plugin* plugin = nullptr;
+    const clap_plugin_params* params = nullptr;
+    clap_host host {};
+    std::vector<clap_event_param_value> values;
+    Messages sent;
+    uint32_t frames = 0;
+    int refuse = 0; // this many events are not taken
+    Clap(void* library, double r) {
+        clap = true; rate = r;
+        entry = static_cast<const clap_plugin_entry*>(dlsym(library, "clap_entry"));
+        entry->init("");
+        auto* factory = static_cast<const clap_plugin_factory*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
+        CHECK(factory->get_plugin_count(factory) == 1);
+        descriptor = factory->get_plugin_descriptor(factory, 0);
+        host.clap_version = CLAP_VERSION_INIT;
+        host.name = "test"; host.vendor = host.url = host.version = "";
+        host.get_extension = [](const clap_host*, const char*) -> const void* { return nullptr; }; // no screens here
+        host.request_restart = host.request_process = host.request_callback = [](const clap_host*) {};
+        plugin = factory->create_plugin(factory, &host, descriptor->id);
+        CHECK(plugin && plugin->init(plugin));
+        params = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+        CHECK(plugin->activate(plugin, rate, 1, 4096) && plugin->start_processing(plugin));
+    }
+    ~Clap() override { plugin->stop_processing(plugin); plugin->deactivate(plugin); plugin->destroy(plugin); entry->deinit(); }
+    void set(int index, float value) override {
+        clap_param_info info {};
+        CHECK(params->get_info(plugin, uint32_t(index), &info));
+        clap_event_param_value v {};
+        v.header = {sizeof(v), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+        v.param_id = info.id; v.note_id = -1; v.port_index = v.channel = v.key = -1;
+        v.value = info.min_value + double(value) * (info.max_value - info.min_value);
+        values.push_back(v);
+    }
+    void reset() override { plugin->reset(plugin); }
+    static clap_event_transport transport_of(const Transport& t, uint32_t at) {
+        clap_event_transport e {};
+        e.header = {sizeof(e), at, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
+        e.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | (t.playing ? uint32_t(CLAP_TRANSPORT_IS_PLAYING) : 0u);
+        e.song_pos_beats = clap_beattime(std::llround(t.beats * double(CLAP_BEATTIME_FACTOR)));
+        e.tempo = t.tempo;
+        return e;
+    }
+    Messages process(unsigned count, const Messages& in, const Transport& t, int later_at, Transport later) override {
+        union Any { clap_event_header header; clap_event_note note; clap_event_midi midi; clap_event_param_value value; clap_event_transport transport; };
+        std::vector<Any> events;
+        for (const auto& v : values) { Any a; a.value = v; events.push_back(a); }
+        values.clear();
+        bool told = later_at < 0;
+        auto tell = [&] { Any a; a.transport = transport_of(later, uint32_t(later_at)); events.push_back(a); told = true; };
+        for (const auto& m : in) {
+            if (!told && m.at >= later_at) tell();
+            const int kind = m.status & 0xf0;
+            Any a {};
+            if (kind == 0x80 || kind == 0x90) {
+                a.note = {};
+                a.note.header = {sizeof(a.note), uint32_t(m.at), CLAP_CORE_EVENT_SPACE_ID, uint16_t(kind == 0x90 ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0};
+                a.note.note_id = m.id; a.note.channel = int16_t(m.status & 15); a.note.key = int16_t(m.data1); a.note.velocity = m.data2 / 127.0;
+            } else {
+                a.midi = {};
+                a.midi.header = {sizeof(a.midi), uint32_t(m.at), CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0};
+                a.midi.data[0] = uint8_t(m.status); a.midi.data[1] = uint8_t(m.data1); a.midi.data[2] = uint8_t(m.data2);
+            }
+            events.push_back(a);
+        }
+        if (!told) tell();
+        clap_input_events list {&events, [](const clap_input_events* l) { return uint32_t(static_cast<std::vector<Any>*>(l->ctx)->size()); },
+                                [](const clap_input_events* l, uint32_t n) -> const clap_event_header* { return &(*static_cast<std::vector<Any>*>(l->ctx))[n].header; }};
+        clap_output_events out {this, [](const clap_output_events* l, const clap_event_header* e) {
+            auto& self = *static_cast<Clap*>(l->ctx);
+            if (self.refuse > 0) { --self.refuse; return false; }
+            CHECK(e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->time < self.frames);
+            if (e->type == CLAP_EVENT_NOTE_ON || e->type == CLAP_EVENT_NOTE_OFF) {
+                const auto& n = *reinterpret_cast<const clap_event_note*>(e);
+                CHECK(e->size == sizeof(n) && n.port_index == 0 && n.channel >= 0 && n.key >= 0);
+                const bool on = e->type == CLAP_EVENT_NOTE_ON;
+                self.sent.push_back({int64_t(e->time), (on ? 0x90 : 0x80) | n.channel, n.key, on ? int(std::lround(n.velocity * 127)) : 0, n.note_id});
+            } else {
+                CHECK(e->type == CLAP_EVENT_MIDI);
+                const auto& m = *reinterpret_cast<const clap_event_midi*>(e);
+                self.sent.push_back({int64_t(e->time), m.data[0], m.data[1], m.data[2]});
+            }
+            return true;
+        }};
+        auto now = transport_of(t, 0);
+        clap_process p {};
+        p.steady_time = -1; p.frames_count = frames = count; p.transport = &now; p.in_events = &list; p.out_events = &out;
+        sent.clear();
+        CHECK(plugin->process(plugin, &p) != CLAP_PROCESS_ERROR);
+        return sent;
+    }
+};
+
+// The VST 2.4 binary interface's few parts used here.
+struct AEffect;
+using Vst2Host = intptr_t (*)(AEffect*, int32_t, int32_t, intptr_t, void*, float);
+struct AEffect {
+    int32_t magic;
+    intptr_t (*dispatcher)(AEffect*, int32_t, int32_t, intptr_t, void*, float);
+    void (*process)(AEffect*, float**, float**, int32_t);
+    void (*setParameter)(AEffect*, int32_t, float);
+    float (*getParameter)(AEffect*, int32_t);
+    int32_t numPrograms, numParams, numInputs, numOutputs, flags;
+    intptr_t resvd1, resvd2;
+    int32_t initialDelay, realQualities, offQualities;
+    float ioRatio;
+    void* object;
+    void* user;
+    int32_t uniqueID, version;
+    void (*processReplacing)(AEffect*, float**, float**, int32_t);
+    void (*processDoubleReplacing)(AEffect*, double**, double**, int32_t);
+    char future[56];
+};
+struct MidiEvent { int32_t type, size, delta, flags, length, offset; unsigned char data[4]; char detune, off_velocity, r1, r2; };
+struct EventList { int32_t count; intptr_t reserved; MidiEvent* events[2]; };
+struct TimeInfo { double samples, rate, nanos, ppq, tempo, bar, loop_start, loop_end; int32_t num, denom, smpte, smpte_rate, clock, flags; };
+
+struct Vst2 final : Plugin {
+    AEffect* effect = nullptr;
+    TimeInfo time {};
+    Messages sent;
+    int32_t frames = 0;
+    bool in_block = false;
+    static inline Vst2* self = nullptr;
+    static intptr_t host(AEffect*, int32_t op, int32_t, intptr_t, void* ptr, float) {
+        if (op == 1) return 2400;            // audioMasterVersion
+        if (op == 7) return intptr_t(&self->time); // audioMasterGetTime
+        if (op != 8) return 0;               // audioMasterProcessEvents
+        CHECK(self->in_block);
+        const auto& list = *static_cast<const EventList*>(ptr);
+        for (int32_t n = 0; n < list.count; ++n) {
+            const auto& e = *const_cast<MidiEvent* const*>(list.events)[n];
+            CHECK(e.type == 1 && e.size == 32 && e.delta >= 0 && e.delta < self->frames);
+            self->sent.push_back({e.delta, e.data[0], e.data[1], (e.data[0] & 0xf0) == 0x80 ? 0 : e.data[2]});
+        }
+        return 1;
+    }
+    Vst2(void* library, double r) {
+        rate = r;
+        self = this;
+        effect = reinterpret_cast<AEffect* (*)(Vst2Host)>(dlsym(library, "VSTPluginMain"))(&host);
+        call(0);
+        call(10, 0, 0, nullptr, float(rate));
+        call(11, 0, 4096);
+        call(12, 0, 1);
+        call(71);
+    }
+    ~Vst2() override { call(72); call(12, 0, 0); call(1); }
+    intptr_t call(int32_t op, int32_t index = 0, intptr_t value = 0, void* ptr = nullptr, float opt = 0) { return effect->dispatcher(effect, op, index, value, ptr, opt); }
+    void set(int index, float value) override { effect->setParameter(effect, index, value); }
+    void reset() override { call(72); call(12, 0, 0); call(12, 0, 1); call(71); }
+    Messages process(unsigned count, const Messages& in, const Transport& t, int, Transport) override {
+        self = this;
+        frames = int32_t(count);
+        std::vector<MidiEvent> events;
+        for (const auto& m : in) events.push_back({1, sizeof(MidiEvent), int32_t(m.at), 0, 0, 0, {uint8_t(m.status), uint8_t(m.data1), uint8_t(m.data2), 0}, 0, 0, 0, 0});
+        std::vector<intptr_t> list(2 + events.size() + 1);
+        *reinterpret_cast<int32_t*>(list.data()) = int32_t(events.size());
+        for (size_t n = 0; n < events.size(); ++n) list[2 + n] = intptr_t(&events[n]);
+        sent.clear();
+        in_block = true;
+        if (!events.empty()) call(25, 0, 0, list.data());
+        time.ppq = t.beats; time.tempo = t.tempo; time.rate = rate;
+        time.flags = (1 << 9) | (1 << 10) | (t.playing ? 2 : 0); // the place and the tempo hold; it plays
+        effect->processReplacing(effect, nullptr, nullptr, frames); // no audio ports
+        in_block = false;
+        return sent;
+    }
+};
+
+// Time order, each on on a free key, each off for a note that plays. With `all_over`, none is left.
+void balanced(const Messages& out, bool all_over) {
+    int playing[16][128] {}, left = 0;
+    bool order = true, clean = true;
+    int64_t last = 0;
+    for (const auto& m : out) {
+        order = order && m.at >= last;
+        last = m.at;
+        int& key = playing[m.status & 15][m.data1];
+        if ((m.status & 0xf0) == 0x90) { clean = clean && !key; key = 1; ++left; }
+        if ((m.status & 0xf0) == 0x80) { clean = clean && key; key = 0; --left; }
+    }
+    CHECK(order);
+    CHECK(clean);
+    if (all_over) CHECK(left == 0);
+}
+
+Messages notes_of(const Messages& all, int key) {
+    Messages out;
+    for (const auto& m : all) if (((m.status & 0xf0) == 0x90 || (m.status & 0xf0) == 0x80) && m.data1 == key) out.push_back(m);
+    return out;
+}
+
+// `frames` of it in blocks of `size`, the transport as `at` gives it for a frame; out with frames from the start.
+Messages run(Plugin& p, int64_t frames, unsigned size, const Messages& in, const std::function<Transport(int64_t)>& at) {
+    Messages out;
+    size_t next = 0;
+    for (int64_t start = 0; start < frames; start += size) {
+        const unsigned count = unsigned(std::min<int64_t>(size, frames - start));
+        Messages now;
+        for (; next < in.size() && in[next].at < start + count; ++next) { now.push_back(in[next]); now.back().at -= start; }
+        for (auto m : p.block(count, now, at(start))) { m.at += start; out.push_back(m); }
+    }
+    return out;
+}
+Transport stopped(int64_t) { return {}; }
+std::function<Transport(int64_t)> plays(const Plugin& p, double tempo, double from = 0) {
+    const double rate = p.rate;
+    return [=](int64_t frame) { return Transport {true, from + double(frame) * tempo / 60 / rate, tempo}; };
+}
+
+using Open = std::function<std::unique_ptr<Plugin>(double rate)>;
+const unsigned sizes[] {1, 2, 3, 7, 16, 32, 64, 100, 127, 128};
+
+void octaver(const Open& open) {
+    auto p = open(48000);
+    // The note goes on as it is, the second one an octave up at the same frame, softer. Both end at the note's end.
+    auto out = p->block(128, {{10, 0x90, 60, 100}, {50, 0x80, 60, 0}}, {});
+    CHECK((out.size() == 4 && out[0] == Message {10, 0x90, 60, 100} && out[1].at == 10 && out[1].data1 == 72 && out[1].data2 > 0 && out[1].data2 < 100));
+    CHECK((notes_of(out, 60).back() == Message {50, 0x80, 60, 0} && notes_of(out, 72).back() == Message {50, 0x80, 72, 0}));
+    balanced(out, true);
+    // Turned down while a note is held: the key that was started ends, not the one it would start now.
+    out = p->block(64, {{0, 0x90, 60, 100}}, {});
+    p->set(0, 0.0f);
+    auto more = p->block(64, {{5, 0x80, 60, 0}, {9, 0x90, 60, 100}, {20, 0x80, 60, 0}}, {});
+    CHECK((notes_of(more, 72) == Messages {{5, 0x80, 72, 0}}));
+    CHECK(notes_of(more, 48).size() == 2);
+    for (auto m : more) { m.at += 64; out.push_back(m); }
+    balanced(out, true);
+    p->set(0, 1.0f);
+    // No key there: the note alone.
+    CHECK((p->block(64, {{0, 0x90, 120, 100}, {9, 0x80, 120, 0}}, {}) == Messages {{0, 0x90, 120, 100}, {9, 0x80, 120, 0}}));
+    // Its second note on a key that is played too: the played one has the key, and keeps it.
+    out = p->block(128, {{0, 0x90, 60, 100}, {10, 0x90, 72, 90}, {20, 0x80, 60, 0}, {30, 0x80, 72, 0}}, {});
+    balanced(out, true);
+    CHECK((notes_of(out, 72).back() == Message {30, 0x80, 72, 0} && notes_of(out, 72).size() == 4));
+    out = p->block(128, {{0, 0x90, 72, 100}, {10, 0x90, 60, 90}, {20, 0x80, 60, 0}, {30, 0x80, 72, 0}}, {});
+    balanced(out, true);
+    CHECK(notes_of(out, 72).size() == 2);
+    // Two channels are two notes.
+    out = p->block(128, {{0, 0x90, 60, 100}, {0, 0x91, 60, 100}, {20, 0x80, 60, 0}, {30, 0x81, 60, 0}}, {});
+    CHECK(out.size() == 8);
+    balanced(out, true);
+    // What it has no use for goes on as it came, in its place.
+    out = p->block(128, {{3, 0xb0, 1, 64}, {4, 0x90, 60, 100}, {5, 0xa0, 60, 33}, {6, 0xe0, 1, 2}, {7, 0x80, 60, 0}}, {});
+    CHECK((out.size() == 7 && out[0] == Message {3, 0xb0, 1, 64} && out[3] == Message {5, 0xa0, 60, 33} && out[4] == Message {6, 0xe0, 1, 2}));
+    // More than a host sends in a block: nothing hangs.
+    Messages many;
+    for (int n = 0; n < 1400; ++n) many.push_back({n / 12, n % 2 ? 0x80 : 0x90, 30 + n / 2 % 40, n % 2 ? 0 : 100});
+    out = p->block(128, many, {});
+    CHECK(out.size() == 2800);
+    balanced(out, true);
+    if (p->clap) { // note ids: two notes on one key, each ended by its own
+        out = p->block(128, {{0, 0x90, 60, 100, 1}, {10, 0x90, 64, 100, 2}, {20, 0x80, 64, 0, 2}, {30, 0x80, 60, 0, 1}}, {});
+        balanced(out, true);
+        CHECK(out[0].id == 1 && out.back().at == 30);
+    }
+}
+
+void pulse(const Open& open) {
+    for (const double rate : {44100.0, 48000.0})
+        for (const double tempo : {120.0, 97.0, 250.0})
+            for (const unsigned size : sizes) {
+                auto p = open(rate);
+                // Two seconds from the top: a note on the first frame at or after each 1/8, and an end before the next.
+                const auto out = run(*p, int64_t(rate * 2), size, {}, plays(*p, tempo));
+                balanced(out, false);
+                const double eighth = rate * 30 / tempo;
+                size_t step = 0;
+                bool right = true;
+                for (const auto& m : out) if ((m.status & 0xf0) == 0x90) { right = right && m.at == int64_t(std::ceil(double(step) * eighth - 0.01)); ++step; }
+                CHECK(right);
+                CHECK(step == size_t(std::ceil(rate * 2 / eighth - 0.0001)));
+            }
+    auto p = open(48000); // 120 BPM: an eighth is 12000 frames
+    CHECK(run(*p, 48000, 128, {}, stopped).empty()); // the transport stopped: nothing of its own, and notes in go on
+    CHECK((p->block(64, {{7, 0x90, 50, 80}, {9, 0x80, 50, 0}}, {}) == Messages {{7, 0x90, 50, 80}, {9, 0x80, 50, 0}}));
+    // Started between two steps: from the next one.
+    auto out = run(*p, 12000, 128, {}, plays(*p, 120, 0.1));
+    CHECK((out.size() >= 1 && out[0].at == 9600 && out[0].status == 0x90));
+    // Stopped on that note: it ends at once, none starts.
+    auto after = run(*p, 48000, 128, {}, stopped);
+    const int own = out[0].data1;
+    if (out.size() == 1) CHECK((after == Messages {{0, 0x80, own, 0}}));
+    else CHECK(after.empty());
+    // The place jumps under a note: it lasts as long as it would have, or to the next start, on an 1/8 of the new place.
+    for (const float gate : {1.0f, 0.0f}) {
+        p->set(1, gate); // the whole step, or a tenth
+        out = run(*p, 12000 * 2 + 1000, 100, {}, plays(*p, 120));
+        CHECK(out.back().at == 24000 && out.back().status == 0x90);
+        auto jumped = run(*p, 12000, 100, {}, plays(*p, 120, 8.25)); // half a step before 8.5
+        CHECK((jumped.size() >= 2 && jumped[0] == Message {gate > 0 ? 6000 : 200, 0x80, own, 0} && jumped[1].at == 6000 && jumped[1].status == 0x90));
+        p->reset();
+        run(*p, 100, 100, {}, stopped);
+    }
+    // A loop of one beat that comes round inside a block: no step twice or left out, and its notes not cut short.
+    p->set(1, 1.0f);
+    out.clear();
+    for (int64_t at = 0; at < 24000 * 4; at += 100) {
+        const double beats = double(at + 50) / 24000;
+        for (auto m : p->block(100, {}, {true, beats - std::floor(beats), 120})) { m.at += at; out.push_back(m); }
+    }
+    balanced(out, false);
+int64_t last = -50;
+    unsigned ons = 0, good = 0;
+    for (const auto& m : out) if ((m.status & 0xf0) == 0x90) { good += m.at == last + 12000; last = m.at; ++ons; }
+    CHECK(ons == 8 && good == 8 && out.size() == 15); // the first one is at the top that was passed before the run
+    p->reset();
+    run(*p, 100, 100, {}, stopped);
+    // The tempo changed under a note: no note twice, none left.
+    double beats = 0;
+    out.clear();
+    int steps = 0;
+    for (int64_t at = 0; at < 96000; at += 128) {
+        const double tempo = at / 8000 % 2 ? 240 : 60;
+        for (auto m : p->block(128, {}, {true, beats, tempo})) { m.at += at; out.push_back(m); steps += (m.status & 0xf0) == 0x90; }
+        beats += 128 * tempo / 60 / 48000;
+    }
+    balanced(out, false);
+    CHECK(steps == int(std::ceil(beats * 2)));
+    p->reset();
+    run(*p, 100, 100, {}, stopped);
+    // Its own key played by hand: the hand has it, and the end of that note is the hand's.
+    out = run(*p, 48000, 128, {{500, 0x90, own, 70}, {30000, 0x80, own, 0}}, plays(*p, 120));
+    balanced(out, false);
+    CHECK((notes_of(out, own)[1] == Message {500, 0x80, own, 0} && notes_of(out, own)[2] == Message {500, 0x90, own, 70} && notes_of(out, own)[3] == Message {30000, 0x80, own, 0}));
+    if (p->clap) { // the transport inside a block
+        p->reset();
+        run(*p, 100, 100, {}, stopped);
+        out = p->block(128, {}, {}, 40, {true, 4, 120});
+        CHECK(out.size() == 1 && out[0].at == 40);
+        out = p->block(128, {{70, 0x90, 20, 1}, {70, 0x80, 20, 0}}, {true, 4 + 88.0 / 24000, 120}, 40, {});
+        CHECK((out.size() == 3 && out[0] == Message {40, 0x80, own, 0}));
+    }
+}
+
+// Either of them: notes as they come for some seconds, the transport started, stopped and moved. The same events at the
+// same frames whatever the block's size; every note ended.
+void any(const Open& open) {
+    Messages first;
+    for (const unsigned size : sizes) {
+        auto p = open(44100);
+        std::mt19937 random(7);
+        Messages in;
+        int held[128] {};
+        int64_t at = 0;
+        for (int n = 0; n < 2000; ++n) {
+            at += random() % 120; // often on one frame
+            const int key = 40 + int(random() % 40);
+            in.push_back(held[key] ? Message {at, 0x80, key, 0} : Message {at, 0x90, key, 1 + int(random() % 127)});
+            held[key] ^= 1;
+        }
+        for (int key = 0; key < 128; ++key) if (held[key]) in.push_back({at, 0x80, key, 0});
+        // The transport changes at a piece's start: a block's start in each of these sizes.
+        const int64_t piece = 64 * 100 * 3, pieces = at / piece + 1;
+        if (piece % size) continue;
+        const auto out = run(*p, (pieces + 1) * piece, size, in, [&](int64_t frame) {
+            const int64_t n = frame / piece;
+            if (n % 3 == 2 || n >= pieces) return Transport {};
+            return Transport {true, double(n % 4) * 3.1 + double(frame - n * piece) * 120 / 60 / 44100, 120};
+        });
+        balanced(out, true);
+        if (first.empty()) first = out;
+        CHECK(!first.empty() && out == first);
+    }
+    // Reset, All Notes Off and All Sound Off (what a host sends as it bypasses a plug-in): what it has sounding ends.
+    for (int way = 0; way < 3; ++way) {
+        auto p = open(48000);
+        auto out = p->block(128, {{0, 0x90, 50, 100}, {1, 0x90, 55, 100}}, {true, 0, 120});
+        CHECK(out.size() >= 3);
+        Messages in;
+        if (way == 0) p->reset();
+        else in.push_back({0, 0xb0, way == 1 ? 123 : 120, 0});
+        for (auto m : p->block(128, in, {})) {
+            CHECK(m.at == 0);
+            m.at += 128;
+            out.push_back(m);
+        }
+        balanced(out, true);
+        CHECK(p->block(128, {}, {}).empty());
+    }
+}
+
+void clap_says(void* library, const char* id) {
+    Clap p(library, 48000);
+    CHECK(!std::strcmp(p.descriptor->id, id));
+    bool note_effect = false, other = false;
+    for (auto* f = p.descriptor->features; *f; ++f) {
+        note_effect = note_effect || !std::strcmp(*f, CLAP_PLUGIN_FEATURE_NOTE_EFFECT);
+        other = other || !std::strcmp(*f, CLAP_PLUGIN_FEATURE_INSTRUMENT) || !std::strcmp(*f, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT);
+    }
+    CHECK(note_effect && !other);
+    auto* ports = static_cast<const clap_plugin_note_ports*>(p.plugin->get_extension(p.plugin, CLAP_EXT_NOTE_PORTS));
+    for (const bool input : {true, false}) {
+        clap_note_port_info info {};
+        CHECK(ports && ports->count(p.plugin, input) == 1 && ports->get(p.plugin, 0, input, &info));
+        CHECK(info.supported_dialects == (CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI) && info.preferred_dialect == CLAP_NOTE_DIALECT_CLAP);
+    }
+    auto* audio = static_cast<const clap_plugin_audio_ports*>(p.plugin->get_extension(p.plugin, CLAP_EXT_AUDIO_PORTS));
+    CHECK(!audio || (audio->count(p.plugin, true) == 0 && audio->count(p.plugin, false) == 0));
+    // Its values, saved and read back.
+    CHECK(p.params->count(p.plugin) == 2);
+    p.set(1, 1.0f);
+    p.block(16, {}, {});
+    double set = 0, read = 0;
+    CHECK(p.params->get_value(p.plugin, 1, &set));
+    std::vector<uint8_t> bytes;
+    clap_ostream to {&bytes, [](const clap_ostream* s, const void* data, uint64_t size) {
+        auto* from = static_cast<const uint8_t*>(data);
+        static_cast<std::vector<uint8_t>*>(s->ctx)->insert(static_cast<std::vector<uint8_t>*>(s->ctx)->end(), from, from + size);
+        return int64_t(size);
+    }};
+    auto* state = static_cast<const clap_plugin_state*>(p.plugin->get_extension(p.plugin, CLAP_EXT_STATE));
+    CHECK(state && state->save(p.plugin, &to));
+    Clap q(library, 48000);
+    clap_istream from {&bytes, [](const clap_istream* s, void* data, uint64_t size) {
+        auto& b = *static_cast<std::vector<uint8_t>*>(s->ctx);
+        size = std::min<uint64_t>(size, b.size());
+        std::memcpy(data, b.data(), size);
+        b.erase(b.begin(), b.begin() + int64_t(size));
+        return int64_t(size);
+    }};
+    CHECK(state->load(q.plugin, &from) && q.params->get_value(q.plugin, 1, &read) && read == set);
+    // A host with no room: an end it did not take comes again in the next block.
+    q.block(64, {{0, 0x90, 60, 100}}, {});
+    q.refuse = 2;
+    q.block(64, {{0, 0x80, 60, 0}}, {});
+    q.refuse = 0;
+    const auto late = q.block(64, {}, {});
+    CHECK(!late.empty() && late[0].at == 0 && notes_of(late, 60).size() == 1);
+}
+
+void vst2_says(void* library, int32_t id) {
+    Vst2 p(library, 48000);
+    CHECK(p.effect->magic == 0x56737450 && p.effect->uniqueID == id && p.effect->numParams == 2);
+    CHECK(p.effect->flags == 1 << 4); // can replace; no synth, no editor
+    CHECK(p.effect->numInputs == 0 && p.effect->numOutputs == 0);
+    for (const char* yes : {"sendVstEvents", "sendVstMidiEvent", "receiveVstEvents", "receiveVstMidiEvent", "sampleScreen"}) CHECK(p.call(51, 0, 0, const_cast<char*>(yes)) == 1);
+    CHECK(p.call(51, 0, 0, const_cast<char*>("bypass")) == 0);
+    // Frames outside the block go to its nearest end; events out of order are put in order.
+    const auto out = p.block(64, {{70, 0x80, 60, 0}, {-3, 0x90, 60, 100}}, {});
+    CHECK((out.size() >= 2 && out.front().at == 0 && out.back().at == 63));
+    balanced(out, true);
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    const std::string folder = argc > 1 ? argv[1] : "build";
+    struct { const char* name; const char* id; int32_t unique; void (*test)(const Open&); } const examples[] {
+        {"octaver", "sample-plugin-sdk.octaver", 0x53704f63, octaver}, // 'SpOc'
+        {"pulse", "sample-plugin-sdk.pulse", 0x5370506c, pulse},       // 'SpPl'
+    };
+    for (const auto& e : examples) {
+        for (const bool clap : {true, false}) {
+            where = std::string(e.name) + (clap ? ".clap" : ".so");
+            void* library = dlopen((folder + "/" + where).c_str(), RTLD_NOW | RTLD_LOCAL);
+            if (!library) { std::fprintf(stderr, "%s\n", dlerror()); ++failures; continue; }
+            if (clap) clap_says(library, e.id);
+            else vst2_says(library, e.unique);
+            const Open open = [=](double rate) -> std::unique_ptr<Plugin> {
+                if (clap) return std::make_unique<Clap>(library, rate);
+                return std::make_unique<Vst2>(library, rate);
+            };
+            e.test(open);
+            any(open);
+        }
+    }
+    if (failures) { std::printf("midi fx: %d failed\n", failures); return 1; }
+    std::printf("midi fx ok\n");
+    return 0;
+}
