@@ -74,8 +74,10 @@ double Steps::transport(uint32_t at, const Transport& t, double rate) {
         const double passed = t.beats - double(next - 1) * length;
         if (moved < 0 && passed <= last && std::fabs(expected - last_beats - passed) > length / 16) --next;
         last_beats += moved;
-    } else if (moved > last) {
-        next = std::max(next, step_from(t.beats)); // it was not run for a while (a bypass): a step missed meanwhile is not played late
+    } else if (moved > 2 * last) {
+        // It was not run for a while (a bypass): a step missed meanwhile is not played late. Twice the last block, as a
+        // host's place may move faster than its tempo: with swing, up to twice as fast.
+        next = std::max(next, step_from(t.beats));
     }
     playing = true;
     beats = from_beats = t.beats;

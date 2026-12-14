@@ -19,7 +19,7 @@ all: $(BUILD)/libsample_host.a $(BUILD)/sample-preview $(BUILD)/sample-companion
      $(BUILD)/screen-example.so $(BUILD)/screen-example.clap \
      $(BUILD)/octaver.so $(BUILD)/octaver.clap $(BUILD)/pulse.so $(BUILD)/pulse.clap \
      $(BUILD)/drum_euclid.so $(BUILD)/drum_euclid.clap \
-     $(BUILD)/host_tests $(BUILD)/midi_fx_tests $(BUILD)/companion-fixture.so $(BUILD)/plain-vst2.so
+     $(BUILD)/host_tests $(BUILD)/midi_fx_tests $(BUILD)/steps_tests $(BUILD)/companion-fixture.so $(BUILD)/plain-vst2.so
 
 $(BUILD)/host/%.o: host/src/%.cpp $(HEADERS)
 	@mkdir -p $(dir $@)
@@ -54,6 +54,10 @@ $(BUILD)/midi_fx_tests: tests/midi_fx_tests.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< $(LIBS) -o $@
 
+$(BUILD)/steps_tests: tests/steps_tests.cpp examples/midi-fx/notes.cpp examples/midi-fx/midi_fx.h include/sample_screen.h
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< examples/midi-fx/notes.cpp -o $@
+
 $(BUILD)/host_tests: tests/host_tests.cpp $(HEADERS)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
 
@@ -65,6 +69,7 @@ $(BUILD)/plain-vst2.so: tests/plain_vst2.cpp
 
 test: all
 	$(BUILD)/host_tests
+	$(BUILD)/steps_tests
 	$(BUILD)/midi_fx_tests $(BUILD)
 	sh tests/run.sh $(BUILD)
 

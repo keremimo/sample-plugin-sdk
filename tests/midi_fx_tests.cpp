@@ -540,15 +540,15 @@ void drum_euclid(const Open& open) {
     }
 
     // Not run for less than half a step (a bypass), with a step in between: that one is left out, not played late. Ahead
-    // by less than a block is the tempo's change: the step is played at once.
-    for (const int64_t gap : {500, 2000, 122}) {
+    // by up to two blocks may be a tempo change or swing: the step is played at once.
+    for (const int64_t gap : {500, 2000, 122, 250}) {
         p = open(48000);
         lane(*p, 0, 16, 16, 0);
         lane(*p, 1, 16, 0, 0);
         lane(*p, 2, 16, 0, 0);
         run(*p, 5888, 128, {}, plays(*p, 120)); // to just before the second step
         const auto next = starts_of(run(*p, 8000, 128, {}, plays(*p, 120, double(5888 + gap) / 24000)), 36);
-        if (gap > 128) CHECK((next == Messages {{2 * step - 5888 - gap, 0x90, 36, 100}}));
+        if (gap > 2 * 128) CHECK((next == Messages {{2 * step - 5888 - gap, 0x90, 36, 100}}));
         else CHECK((next == Messages {{0, 0x90, 36, 100}, {2 * step - 5888 - gap, 0x90, 36, 100}}));
     }
 

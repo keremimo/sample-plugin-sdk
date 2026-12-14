@@ -129,8 +129,9 @@ The examples do not read the range.
 
 **After a bypass** the place is further on than where the plug-in stopped.
 Leave out the steps in between: played now, they are late. The examples do so
-when the place is ahead by more than the last block's length; a smaller
-difference can be a tempo change, and a step in it is played at once.
+when the place is ahead by more than twice the last block's length. A smaller
+difference can be a tempo change, or swing: the place may then move faster than
+the tempo. A step in it is played at once, also after a bypass that short.
 
 A host can send a MIDI track early, for a device that is heard late. Past what
 its audio latency covers, notes of the plug-in's own go out less early than the
@@ -208,4 +209,5 @@ make                # all three, .clap and .so, for the machine it runs on
 
 `make test` runs all three through their two formats, in blocks of 1 to 128
 frames, and Drum Euclid in blocks of up to 4096:
-[tests/midi_fx_tests.cpp](../tests/midi_fx_tests.cpp).
+[tests/midi_fx_tests.cpp](../tests/midi_fx_tests.cpp). `Steps` has a test of
+its own, with swing: [tests/steps_tests.cpp](../tests/steps_tests.cpp).
