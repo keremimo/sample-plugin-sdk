@@ -38,6 +38,8 @@ struct Plugin {
     virtual Messages process(unsigned frames, const Messages& in, const Transport& transport, int later_at, Transport later) = 0;
     virtual void set(int index, float value) = 0; // 0..1
     virtual std::string text(int index, float value) = 0; // what it calls that value, 0..1
+    virtual void set_raw(int index, float value) = 0;         // as it is, finite or not
+    virtual double get(int index) = 0;                        // in the format's own range
     virtual void reset() = 0;                     // CLAP: reset(); VST2: off and on
     bool clap = false;
     double rate = 48000;
@@ -87,6 +89,8 @@ struct Clap final : Plugin {
         v.value = info.min_value + double(value) * (info.max_value - info.min_value);
         values.push_back(v);
     }
+    void set_raw(int index, float value) override { set(index, 0); values.back().value = value; }
+    double get(int index) override { double v = -1; CHECK(params->get_value(plugin, uint32_t(index), &v)); return v; }
     std::string text(int index, float value) override {
         clap_param_info info {};
         char out[64] {};
@@ -212,6 +216,8 @@ struct Vst2 final : Plugin {
     ~Vst2() override { call(72); call(12, 0, 0); call(1); }
     intptr_t call(int32_t op, int32_t index = 0, intptr_t value = 0, void* ptr = nullptr, float opt = 0) { return effect->dispatcher(effect, op, index, value, ptr, opt); }
     void set(int index, float value) override { effect->setParameter(effect, index, value); }
+    void set_raw(int index, float value) override { set(index, value); }
+    double get(int index) override { return effect->getParameter(effect, index); }
     std::string text(int index, float value) override {
         char out[64] {};
         set(index, value);
@@ -513,6 +519,45 @@ void drum_euclid(const Open& open) {
         CHECK(p->block(100, {}, {}).empty());
     }
 
+    // A loop's limit. The place a host gives does not say that a loop ends inside the block: the step on its end is played
+    // as the one after the loop (the 17th), and is out before the host says that it was the top. A lane of 5 steps plays
+    // the top on the first pass only. A plug-in that reads the loop's range could play 0 on each pass.
+    for (const unsigned size : {112u, 700u, 4096u}) {
+        p = open(48000);
+        lane(*p, 0, 5, 2, 0);
+        lane(*p, 1, 16, 0, 0);
+        lane(*p, 2, 16, 0, 0);
+        Messages out;
+        int64_t at = 0;
+        for (; at < 4 * bar - 4096; at += size)
+            for (auto m : p->block(size, {}, {true, std::fmod(double(at) / 24000, 4), 120})) { m.at += at; out.push_back(m); }
+        Steps passes[4];
+        for (const auto& m : starts_of(out, 36)) { CHECK(m.at % step == 0); if (m.at < 4 * bar) passes[m.at / bar].push_back(int(m.at % bar / step)); }
+        CHECK((passes[0] == Steps {0, 3, 5, 8, 10, 13, 15}));
+        CHECK((passes[1] == Steps {3, 5, 8, 10, 13, 15} && passes[2] == passes[1]));
+        for (auto m : p->block(100, {}, {})) { m.at += at; out.push_back(m); }
+        balanced(out, true);
+    }
+
+    // Not run for less than half a step (a bypass), with a step in between: that one is left out, not played late. Ahead
+    // by less than a block is the tempo's change: the step is played at once.
+    for (const int64_t gap : {500, 2000, 122}) {
+        p = open(48000);
+        lane(*p, 0, 16, 16, 0);
+        lane(*p, 1, 16, 0, 0);
+        lane(*p, 2, 16, 0, 0);
+        run(*p, 5888, 128, {}, plays(*p, 120)); // to just before the second step
+        const auto next = starts_of(run(*p, 8000, 128, {}, plays(*p, 120, double(5888 + gap) / 24000)), 36);
+        if (gap > 128) CHECK((next == Messages {{2 * step - 5888 - gap, 0x90, 36, 100}}));
+        else CHECK((next == Messages {{0, 0x90, 36, 100}, {2 * step - 5888 - gap, 0x90, 36, 100}}));
+    }
+
+    // The place a little back over a step that has played, then ahead to just before it: it does not play again.
+    p = open(48000);
+    lane(*p, 0, 16, 16, 0);
+    run(*p, 6016, 16, {}, plays(*p, 120));
+    for (const int64_t at : {5900, 5990, 6006}) CHECK(starts_of(p->block(16, {}, {true, double(at) / 24000, 120}), 36).empty());
+
     // Two lanes on one pad: one start on a frame, with its own end.
     p = open(48000);
     lane(*p, 1, 16, 8, 0, 36, 60);
@@ -578,6 +623,22 @@ void drum_euclid(const Open& open) {
         CHECK(out.size() > 1000);
         balanced(out, true);
     }
+}
+
+// A value that is no number is refused: the one before stays, and it plays on.
+void finite(const Open& open, int values) {
+    auto p = open(48000);
+    for (int n = 0; n < values; ++n) {
+        p->set(n, 1.0f);
+        p->block(16, {}, {});
+        const double before = p->get(n);
+        for (const float bad : {NAN, INFINITY, -INFINITY}) {
+            p->set_raw(n, bad);
+            p->block(16, {}, {true, 0, 120});
+            CHECK(p->get(n) == before);
+        }
+    }
+    p->block(128, {}, {});
 }
 
 // Each of them: notes as they come for some seconds, the transport started, stopped and moved. The same events at the
@@ -763,6 +824,41 @@ void clap_state(void* library, int count = 0) {
     if (count) CHECK(whole.bytes.size() == size_t(count) * 4); // a MIDI FX example's: each value, no more
 }
 
+// Each text it shows, read back as the value it stands for; a number too. And a saved state with values that are none.
+void clap_texts(void* library) {
+    Clap p(library, 48000);
+    const uint32_t count = p.params->count(p.plugin);
+    for (uint32_t n = 0; n < count; ++n) {
+        clap_param_info info {};
+        CHECK(p.params->get_info(p.plugin, n, &info));
+        for (double v = info.min_value; v <= info.max_value; ++v) {
+            char text[64] {};
+            double read = -1;
+            CHECK(p.params->value_to_text(p.plugin, info.id, v, text, sizeof(text)));
+            CHECK(p.params->text_to_value(p.plugin, info.id, text, &read) && read == v);
+        }
+        double read = -1;
+        CHECK(p.params->text_to_value(p.plugin, info.id, "1", &read) && read == 1);
+        for (const char* none : {"", "x", "nan", "inf"}) CHECK(!p.params->text_to_value(p.plugin, info.id, none, &read));
+    }
+    double read = -1;
+    CHECK(!p.params->text_to_value(p.plugin, count, "1", &read));
+    std::vector<float> bad(count, NAN);
+    size_t at = 0;
+    std::pair<std::vector<float>*, size_t*> saved {&bad, &at};
+    clap_istream from {&saved, [](const clap_istream* s, void* data, uint64_t size) {
+        auto& [bytes, at] = *static_cast<std::pair<std::vector<float>*, size_t*>*>(s->ctx);
+        std::memcpy(data, reinterpret_cast<const char*>(bytes->data()) + *at, size);
+        *at += size;
+        return int64_t(size);
+    }};
+    std::vector<double> before;
+    for (uint32_t n = 0; n < count; ++n) before.push_back(p.get(int(n)));
+    static_cast<const clap_plugin_state*>(p.plugin->get_extension(p.plugin, CLAP_EXT_STATE))->load(p.plugin, &from);
+    for (uint32_t n = 0; n < count; ++n) CHECK(p.get(int(n)) == before[n]);
+    p.block(128, {}, {true, 0, 120});
+}
+
 // What Octaver saved before the examples could have more than two values: Octave down, Level 35.
 void octaver_state(void* library) {
     static const uint8_t saved[8] {0, 0, 0, 0, 0, 0, 0x0c, 0x42};
@@ -812,7 +908,7 @@ int main(int argc, char** argv) {
             where = std::string(e.name) + (clap ? ".clap" : ".so");
             void* library = dlopen((folder + "/" + where).c_str(), RTLD_NOW | RTLD_LOCAL);
             if (!library) { std::fprintf(stderr, "%s\n", dlerror()); ++failures; continue; }
-            if (clap) { clap_says(library, e.id, e.values); clap_state(library, e.values); }
+            if (clap) { clap_says(library, e.id, e.values); clap_state(library, e.values); clap_texts(library); }
             else vst2_says(library, e.unique, e.values);
             const Open open = [=](double rate) -> std::unique_ptr<Plugin> {
                 if (clap) return std::make_unique<Clap>(library, rate);
@@ -820,6 +916,7 @@ int main(int argc, char** argv) {
             };
             if (clap && e.test == octaver) octaver_state(library);
             e.test(open);
+            finite(open, e.values);
             any(open);
         }
     }

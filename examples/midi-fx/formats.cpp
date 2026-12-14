@@ -137,10 +137,20 @@ bool clap_value_text(const clap_plugin*, clap_id id, double v, char* out, uint32
     info.params[id].text(float(v), out, size);
     return true;
 }
-bool clap_text_value(const clap_plugin*, clap_id, const char* s, double* out) {
+// A text it shows itself ("A01", "C4", "Up"), by trying each whole value's, or a number.
+bool clap_text_value(const clap_plugin*, clap_id id, const char* s, double* out) {
+    if (id >= uint32_t(info.count)) return false;
+    const auto& p = info.params[id];
+    char shown[16];
+    for (float v = p.min; v <= p.max; ++v) {
+        p.text(v, shown, sizeof(shown));
+        if (!std::strcmp(s, shown)) { *out = v; return true; }
+    }
     char* end = nullptr;
-    *out = std::strtod(s, &end);
-    return end != s; // numbers only: not a key's name
+    const double number = std::strtod(s, &end);
+    if (end == s || !std::isfinite(number)) return false;
+    *out = number;
+    return true;
 }
 void clap_flush(const clap_plugin* p, const clap_input_events* in, const clap_output_events*) {
     for (uint32_t i = 0, n = in->size(in); i < n; ++i) clap_value(clap_effect(p), in->get(in, i));

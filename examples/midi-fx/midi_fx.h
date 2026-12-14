@@ -160,6 +160,7 @@ struct Effect {
 
     float value(int n) const { return values[n].load(std::memory_order_relaxed); }
     void set(int n, float v) {
+        if (!std::isfinite(v)) return; // from a host or a saved state: the value before stays
         const auto& p = info.params[n];
         v = std::clamp(v, p.min, p.max);
         values[n].store(p.stepped ? std::round(v) : v, std::memory_order_relaxed);

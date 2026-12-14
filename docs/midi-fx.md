@@ -117,6 +117,21 @@ Count the steps you have played, and start again from the place when it is not
 where the last block ended. Working out each block's steps from the place alone
 plays a step twice, or leaves one out, when a step falls between two blocks.
 
+**The end of a loop.** The place comes once a block. When a loop ends inside a
+block, the plug-in hears of it one block later, and has already played the step
+on the loop's end. It counted that step as the one after the loop, not as the
+loop's top. This is heard where a step's number matters: in a one-bar song
+loop, a ring of 5 steps in Drum Euclid plays its first step on the first pass
+only, and Chance decides on another step number there. A host that sends the
+loop's range (CLAP `loop_start_beats` and `loop_end_beats`, VST2
+`cycleStartPos` and `cycleEndPos`) lets a plug-in count that step as the top.
+The examples do not read the range.
+
+**After a bypass** the place is further on than where the plug-in stopped.
+Leave out the steps in between: played now, they are late. The examples do so
+when the place is ahead by more than the last block's length; a smaller
+difference can be a tempo change, and a step in it is played at once.
+
 A host can send a MIDI track early, for a device that is heard late. Past what
 its audio latency covers, notes of the plug-in's own go out less early than the
 clip's, and do not line up with them exactly. An answer in the same block to a
